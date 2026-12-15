@@ -19,6 +19,7 @@ from openpilot.sunnypilot.sunnylink.capabilities import (
   CAPABILITY_LABELS,
   CAR_CAPABILITY_FIELDS,
   PROTOCOL_VERSION,
+  _resolve_brand_capabilities,
   generate_capabilities,
 )
 from openpilot.common.test import OpenpilotTestCase
@@ -64,6 +65,13 @@ class TestProtocolVersion(OpenpilotTestCase):
 
 
 class TestOpaquePerBrandFlags(OpenpilotTestCase):
+  def test_subaru_bundle_overrides_generic_stop_and_go(self):
+    for platform, expected in (("SUBARU_ASCENT", True), ("SUBARU_FORESTER_2022", False), ("SUBARU_UNKNOWN", False), ("", False)):
+      caps = {"brand": "subaru", "has_stop_and_go": True}
+      _resolve_brand_capabilities(caps, platform, None)
+      assert caps["subaru_has_sng"] is expected
+      assert caps["has_stop_and_go"] is expected
+
   def test_subaru_has_sng_field_present(self):
     assert "subaru_has_sng" in CAPABILITY_FIELDS
 

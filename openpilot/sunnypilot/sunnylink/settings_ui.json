@@ -2230,7 +2230,7 @@
         {
           "key": "SubaruStopAndGoManualParkingBrake",
           "widget": "toggle",
-          "title": "Stop and Go for Manual Parking Brake (Beta)",
+          "title": "Use Manual Parking Brake Mode",
           "enablement": [
             {
               "type": "offroad_only"
@@ -2238,6 +2238,11 @@
             {
               "type": "capability",
               "field": "has_stop_and_go",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "SubaruStopAndGo",
               "equals": true
             }
           ]

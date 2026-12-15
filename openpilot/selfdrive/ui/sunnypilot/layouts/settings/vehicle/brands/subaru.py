@@ -8,7 +8,7 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base impo
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp
-from opendbc.car.subaru.values import CAR, SubaruFlags
+from opendbc.car.subaru.values import supports_subaru_stop_and_go
 
 
 class SubaruSettings(BrandSettings):
@@ -18,7 +18,7 @@ class SubaruSettings(BrandSettings):
 
     self.stop_and_go_toggle = toggle_item_sp(tr("Stop and Go (Beta)"), "", param="SubaruStopAndGo", callback=self._on_toggle_changed)
 
-    self.stop_and_go_manual_parking_brake_toggle = toggle_item_sp(tr("Stop and Go for Manual Parking Brake (Beta)"), "",
+    self.stop_and_go_manual_parking_brake_toggle = toggle_item_sp(tr("Use Manual Parking Brake Mode"), "",
                                                                   param="SubaruStopAndGoManualParkingBrake", callback=self._on_toggle_changed)
 
     self.items = [self.stop_and_go_toggle, self.stop_and_go_manual_parking_brake_toggle]
@@ -36,11 +36,9 @@ class SubaruSettings(BrandSettings):
   def update_settings(self):
     bundle = ui_state.params.get("CarPlatformBundle")
     if bundle:
-      platform = bundle.get("platform")
-      config = CAR[platform].config
-      self.has_stop_and_go = not (config.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
-    elif ui_state.CP is not None:
-      self.has_stop_and_go = not (ui_state.CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
+      self.has_stop_and_go = supports_subaru_stop_and_go(platform=bundle.get("platform"))
+    else:
+      self.has_stop_and_go = supports_subaru_stop_and_go(ui_state.CP)
 
     disabled_msg = self.stop_and_go_disabled_msg()
     descriptions = [
@@ -49,6 +47,8 @@ class SubaruSettings(BrandSettings):
          "Models with electric parking brake should keep this disabled. Thanks to martinl for this implementation!")
     ]
 
-    for toggle, desc in zip([self.stop_and_go_toggle, self.stop_and_go_manual_parking_brake_toggle], descriptions, strict=True):
-      toggle.action_item.set_enabled(self.has_stop_and_go and ui_state.is_offroad())
+    enabled = self.stop_and_go_toggle.action_item.get_state()
+    for toggle, desc in zip(self.items, descriptions, strict=True):
+      is_manual = toggle is self.stop_and_go_manual_parking_brake_toggle
+      toggle.action_item.set_enabled(self.has_stop_and_go and ui_state.is_offroad() and (not is_manual or enabled))
       toggle.set_description(f"<b>{disabled_msg}</b><br><br>{desc}" if disabled_msg else desc)

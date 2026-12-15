@@ -9,7 +9,7 @@ import json
 from openpilot.cereal import custom, messaging
 from opendbc.car.structs import car
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR, UNSUPPORTED_LONGITUDINAL_CAR
-from opendbc.car.subaru.values import CAR as SUBARU_CAR, SubaruFlags
+from opendbc.car.subaru.values import supports_subaru_stop_and_go
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
@@ -107,7 +107,7 @@ def _bundle_field(bundle: dict | None, key: str) -> str:
   return bundle.get(key, "") if isinstance(bundle, dict) else ""
 
 
-def _resolve_brand_capabilities(caps: dict, bundle_platform: str, CP) -> None:
+def _resolve_brand_capabilities(caps: dict, bundle_platform: str | None, CP) -> None:
   """Set brand-specific capabilities from bundle platform or CarParams fallback.
 
   Bundle (manual car selection) is a pre-fingerprint approximation.
@@ -127,16 +127,9 @@ def _resolve_brand_capabilities(caps: dict, bundle_platform: str, CP) -> None:
       caps["hyundai_alpha_long_available"] = bool(CP.alphaLongitudinalAvailable)
 
   elif brand == "subaru":
-    if bundle_platform:
-      try:
-        flags = SUBARU_CAR[bundle_platform].config.flags
-        caps["subaru_has_sng"] = not bool(flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
-        caps["has_stop_and_go"] = caps["subaru_has_sng"]
-      except KeyError:
-        cloudlog.exception(f"capabilities: unknown subaru platform {bundle_platform!r}")
-    elif CP is not None:
-      caps["subaru_has_sng"] = not bool(CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
-      caps["has_stop_and_go"] = caps["subaru_has_sng"]
+    supported = supports_subaru_stop_and_go(platform=bundle_platform) if bundle_platform is not None else supports_subaru_stop_and_go(CP)
+    caps["subaru_has_sng"] = supported
+    caps["has_stop_and_go"] = supported
 
   elif brand == "toyota":
     if bundle_platform:
@@ -177,7 +170,7 @@ def generate_capabilities(params: Params | None = None) -> dict:
 
   bundle = params.get("CarPlatformBundle")
   bundle_brand = _bundle_field(bundle, "brand")
-  bundle_platform = _bundle_field(bundle, "platform")
+  bundle_platform = (_bundle_field(bundle, "platform") or "") if bundle else None
 
   # Bundle-first brand resolution; CP is fallback only.
   if bundle_brand:
