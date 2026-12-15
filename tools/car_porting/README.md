@@ -15,6 +15,21 @@ Example:
 > tools/cabana/cabana '1bbe6bf2d62f58a8|2022-07-14--17-11-43'
 ```
 
+### [Gen 2 Outback EyeSight monitor](subaru_eyesight.py)
+
+Run from the repository root in the sunnypilot environment. Use a full-rate rlog or subscribe to the running device's CAN service.
+
+```bash
+python3 -m tools.car_porting.subaru_eyesight --rlog /path/to/rlog.zst
+python3 -m tools.car_porting.subaru_eyesight --live
+```
+
+The monitor sends nothing. It prints JSON lines with monotonic timestamps, initial and changed cruise button states on bus 1,
+and raw EyeSight diagnostic replies for DID 0x1130 on bus 2 (override with `--bus`). An empty pressed list means all three
+mapped buttons are released. The diagnostic payload has no assumed button mapping. It can only appear if another client
+requested it and the response is visible to the device. Zero replies during normal driving are expected.
+Multi-frame replies require the entire exchange to be present. Stop live monitoring with Ctrl-C to see the summary on stderr.
+
 ### [tools/car_porting/auto_fingerprint.py](/tools/car_porting/auto_fingerprint.py)
 
 Given a route and platform, automatically inserts FW fingerprints from the platform into the correct place in fingerprints.py
