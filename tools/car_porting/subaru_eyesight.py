@@ -81,7 +81,7 @@ class EyeSightMonitor:
 
 
 def live_events():
-  from openpilot.cereal import messaging
+  from cereal import messaging
   sock = messaging.sub_sock("can")
   while True:
     event = messaging.recv_one(sock)
@@ -90,8 +90,21 @@ def live_events():
 
 
 def recorded_events(filename):
-  from opendbc.car.logreader import LogReader
-  for event in LogReader(filename, only_union_types=True):
+  import bz2
+  from pathlib import Path
+
+  import zstandard
+  from cereal import log
+
+  # The release branch's minimal opendbc schema omits Event.valid.
+  data = Path(filename).read_bytes()
+  if data.startswith(b"BZh"):
+    data = bz2.decompress(data)
+  elif data.startswith(b"\x28\xb5\x2f\xfd"):
+    with zstandard.ZstdDecompressor().stream_reader(data) as reader:
+      data = reader.read()
+
+  for event in log.Event.read_multiple_bytes(data):
     if event.which() == "can":
       yield event
 
@@ -113,8 +126,8 @@ def main():
   except KeyboardInterrupt:
     pass
   counts = monitor.counts
-  print(f"EyeSight RX frames: {counts['eyesight_rx_frames']}, DID 1130 replies: {counts['button_replies']}, "
-        f"incomplete replies: {counts['incomplete'] + int(monitor.pending is not None)}, "
+  print(f"EyeSight RX frames: {counts['eyesight_rx_frames']}, DID 1130 replies: {counts['button_replies']}, " +
+        f"incomplete replies: {counts['incomplete'] + int(monitor.pending is not None)}, " +
         f"valid cruise button frames: {counts['button_frames']}", file=sys.stderr)
 
 

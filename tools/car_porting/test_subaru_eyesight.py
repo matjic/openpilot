@@ -1,10 +1,10 @@
-import unittest
+import unittest  # noqa: TID251 - keep these standalone monitor tests runnable without pytest
 from types import SimpleNamespace
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus
 from opendbc.car.subaru.values import CAR, DBC
-from tools.car_porting.subaru_eyesight import EyeSightMonitor, MAX_FRAME_GAP_NS
+from openpilot.tools.car_porting.subaru_eyesight import EyeSightMonitor, MAX_FRAME_GAP_NS
 
 
 class TestEyeSightMonitor(unittest.TestCase):
