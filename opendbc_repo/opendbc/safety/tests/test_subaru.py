@@ -103,8 +103,8 @@ class TestSubaruSafetyBase(common.CarSafetyTest):
     values = {"Throttle_Pedal": gas}
     return self.packer.make_can_msg_safety("Throttle", 0, values)
 
-  def _pcm_status_msg(self, enable):
-    values = {"Cruise_Activated": enable}
+  def _pcm_status_msg(self, enable, main_on=False):
+    values = {"Cruise_Activated": enable, "Cruise_On": main_on}
     return self.packer.make_can_msg_safety("CruiseControl", self.ALT_MAIN_BUS, values)
 
   def _lkas_button_msg(self, lkas_pressed=False, lkas_hud=0):
@@ -121,6 +121,48 @@ class TestSubaruSafetyBase(common.CarSafetyTest):
             self._rx(self._lkas_button_msg(False, mads_button_press))
             self.assertEqual(enable_mads and mads_button_press in range(1, 4),
                              self.safety.get_controls_allowed_lateral())
+
+  def test_lkas_button_can_reengage_after_heartbeat_disengagement(self):
+    self.safety.set_mads_params(True, False, False)
+
+    for press in range(1, 6):
+      with self.subTest(press=press):
+        self.assertTrue(self._rx(self._lkas_button_msg(False)))
+        self.assertFalse(self.safety.get_controls_allowed_lateral())
+        self.assertTrue(self._rx(self._lkas_button_msg(True)))
+        self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+        self.safety.set_heartbeat_engaged_mads(True)
+        self.safety.mads_heartbeat_engaged_check()
+        self.safety.set_heartbeat_engaged_mads(False)
+        for _ in range(3):
+          self.safety.mads_heartbeat_engaged_check()
+        self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+        # An unchanged HUD state must not request lateral control again.
+        self.assertTrue(self._rx(self._lkas_button_msg(True)))
+        self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_mads_heartbeat_mismatches_reset_on_new_lateral_engagement(self):
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_heartbeat_engaged_mads(False)
+
+    self.assertTrue(self._rx(self._pcm_status_msg(False, main_on=True)))
+    for _ in range(2):
+      self.safety.mads_heartbeat_engaged_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    # Cycle Cruise Main between heartbeat checks while ACC stays disengaged.
+    self.assertTrue(self._rx(self._pcm_status_msg(False, main_on=False)))
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.assertTrue(self._rx(self._pcm_status_msg(False, main_on=True)))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    for _ in range(2):
+      self.safety.mads_heartbeat_engaged_check()
+      self.assertTrue(self.safety.get_controls_allowed_lateral())
+    self.safety.mads_heartbeat_engaged_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
 
 
 class TestSubaruStockLongitudinalSafetyBase(TestSubaruSafetyBase):
