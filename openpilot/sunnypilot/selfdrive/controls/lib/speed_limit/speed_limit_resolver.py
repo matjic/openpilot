@@ -73,6 +73,7 @@ class SpeedLimitResolver:
     self.speed_limit_final = 0.
     self.speed_limit_final_last = 0.
     self.speed_limit_offset = 0.
+    self._map_limit_expiry = None
 
   def update_speed_limit_states(self) -> None:
     self.speed_limit_final = self.speed_limit + self.speed_limit_offset
@@ -80,6 +81,10 @@ class SpeedLimitResolver:
     if self.speed_limit > 0.:
       self.speed_limit_last = self.speed_limit
       self.speed_limit_final_last = self.speed_limit_final
+    elif self._map_limit_expiry is not None and time.monotonic() >= self._map_limit_expiry:
+      self.speed_limit_last = 0.
+      self.speed_limit_final_last = 0.
+      self._map_limit_expiry = None
 
   @property
   def speed_limit_valid(self) -> bool:
@@ -123,26 +128,28 @@ class SpeedLimitResolver:
     gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
-    if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+    # GPS timestamps use Unix time. Map distances are relative to publication on the monotonic clock.
+    gps_fix_age = time.time() - gps_data.unixTimestampMillis * 1e-3
+    now = time.monotonic()
+    map_age = now - sm.logMonoTime['liveMapDataSP'] * 1e-9
+    if not sm.valid['liveMapDataSP'] or not 0. <= map_age <= LIMIT_MAX_MAP_DATA_AGE or not -1. <= gps_fix_age <= LIMIT_MAX_MAP_DATA_AGE:
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
 
-    self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
+    self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, map_age)
+    if self.limit_solutions[SpeedLimitSource.map] > 0.:
+      self._map_limit_expiry = now + LIMIT_MAX_MAP_DATA_AGE - max(map_age, gps_fix_age)
 
-  def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
+  def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float, map_age: float) -> None:
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
-    distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
+    distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - self.v_ego * map_age)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # FIXME-SP: this is not working as expected
     if 0. < next_speed_limit < self.v_ego:
       adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
       adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
@@ -183,6 +190,8 @@ class SpeedLimitResolver:
     self.update_params()
 
     self.speed_limit, self.distance, self.source = self._resolve_limit_sources(sm)
+    if self.source == SpeedLimitSource.car:
+      self._map_limit_expiry = None
     self.speed_limit_offset = self._get_speed_limit_offset()
 
     self.update_speed_limit_states()

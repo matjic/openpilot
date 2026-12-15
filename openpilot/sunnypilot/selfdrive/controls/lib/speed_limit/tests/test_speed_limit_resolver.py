@@ -46,14 +46,17 @@ def setup_sm_mock(mocker):
     'speedLimitAheadDistance': 0.,
   }, mocker)
   gps_data = create_mock({
-    'unixTimestampMillis': time.monotonic() * 1e3,
+    'unixTimestampMillis': time.time() * 1e3,
   }, mocker)
   sm_mock = mocker.MagicMock()
+  sm_mock.logMonoTime = {"liveMapDataSP": time.monotonic_ns()}
+  sm_mock.valid = {"liveMapDataSP": True}
   sm_mock.__getitem__.side_effect = lambda key: {
     'carState': car_state,
     'liveMapDataSP': live_map_data,
     'carStateSP': car_state_sp,
     'gpsLocation': gps_data,
+    'gpsLocationExternal': gps_data,
   }[key]
   return sm_mock
 
@@ -140,8 +143,35 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
   def test_old_map_data_ignored(self, resolver_class, policy, mocker):
     resolver = resolver_class()
     resolver.policy = policy
-    sm_mock = mocker.MagicMock()
-    sm_mock['gpsLocation'].unixTimestampMillis = (time.monotonic() - 2 * LIMIT_MAX_MAP_DATA_AGE) * 1e3
+    sm_mock = setup_sm_mock(mocker)
+    sm_mock['gpsLocation'].unixTimestampMillis = (time.time() - 2 * LIMIT_MAX_MAP_DATA_AGE) * 1e3
     resolver._get_from_map_data(sm_mock)
     assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
     assert resolver.distance_solutions[SpeedLimitSource.map] == 0.
+
+  def test_map_publication_age(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_only
+    sm = setup_sm_mock(mocker)
+    sm["carStateSP"].speedLimit = 0.
+    now = time.monotonic()
+    clock = mocker.patch("time.monotonic", return_value=now)
+    sm.logMonoTime["liveMapDataSP"] = int((now - 2.) * 1e9)
+    data = sm["liveMapDataSP"]
+    data.speedLimitAheadValid = True
+    data.speedLimitAhead = 10.
+    data.speedLimitAheadDistance = 180.
+    resolver.update(20., sm)
+    assert resolver.speed_limit == 10.
+    assert abs(resolver.distance - 140.) < 0.001
+    clock.return_value += LIMIT_MAX_MAP_DATA_AGE
+    resolver.update(20., sm)
+    assert not resolver.speed_limit_valid
+    assert not resolver.speed_limit_last_valid
+
+  def test_invalid_map(self, resolver_class, mocker):
+    resolver = resolver_class()
+    sm = setup_sm_mock(mocker)
+    sm.valid["liveMapDataSP"] = False
+    resolver._get_from_map_data(sm)
+    assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
