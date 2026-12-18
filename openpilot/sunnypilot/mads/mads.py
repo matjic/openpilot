@@ -5,11 +5,15 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+import time
+
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
-from opendbc.car.subaru.values import CAR as SUBARU, SubaruFlags
+from opendbc.car.subaru.values import uses_directional_lkas
+from opendbc.safety import ALTERNATIVE_EXPERIENCE
+from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
 from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
@@ -21,6 +25,8 @@ EventNameSP = custom.OnroadEventSP.EventName
 GearShifter = structs.CarState.GearShifter
 SafetyModel = structs.CarParams.SafetyModel
 
+PANDA_CLOCK = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+PANDA_TIMEOUT_NS = 250_000_000  # pandaStates runs at 10 Hz
 SET_SPEED_BUTTONS = (ButtonType.accelCruise, ButtonType.resumeCruise, ButtonType.decelCruise, ButtonType.setCruise)
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
@@ -35,6 +41,7 @@ class ModularAssistiveDrivingSystem:
     self.active = False
     self.available = False
     self.lateral_mismatch_counter = 0
+    self._request_ns: int | None = None
     self.allow_always = False
     self.no_main_cruise = False
     self.selfdrive = selfdrive
@@ -152,7 +159,7 @@ class ModularAssistiveDrivingSystem:
 
     selfdrive_enable_events = self.events.has(EventName.pcmEnable) or self.events.has(EventName.buttonEnable)
     set_speed_btns_enable = any(be.type in SET_SPEED_BUTTONS for be in CS.buttonEvents)
-    directional_lkas = self.CP.carFingerprint == SUBARU.SUBARU_OUTBACK and bool(self.CP.flags & SubaruFlags.HAS_CRUISE_BUTTONS)
+    directional_lkas = uses_directional_lkas(self.CP)
     lkas_off = directional_lkas and any(be.type == ButtonType.lkas and not be.pressed for be in CS.buttonEvents)
 
     # wrongCarMode alert only or actively block control
@@ -162,7 +169,7 @@ class ModularAssistiveDrivingSystem:
       if self.pedal_pressed_non_gas_pressed(CS):
         self.events_sp.add(EventNameSP.pedalPressedAlertOnly)
 
-      if lkas_off or self.block_unified_engagement_mode():
+      if directional_lkas or self.block_unified_engagement_mode():
         self.events.remove(EventName.pcmEnable)
         self.events.remove(EventName.buttonEnable)
     else:
@@ -178,7 +185,8 @@ class ModularAssistiveDrivingSystem:
       if be.type == ButtonType.lkas and (CS.cruiseState.available or self.allow_always):
         if directional_lkas:
           # A restored Ready must never toggle an existing engagement off.
-          brake_blocks = CS.brakePressed and self.steering_mode_on_brake in (MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.DISENGAGE)
+          brake_blocks = (CS.brakePressed or self.selfdrive.CS_prev.brakePressed) and self.steering_mode_on_brake in (
+            MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.DISENGAGE)
           if be.pressed == self.enabled or (be.pressed and (lkas_off or brake_blocks or not CS.canValid or not self.selfdrive.CS_prev.cruiseState.available)):
             continue
         elif not be.pressed:
@@ -196,8 +204,11 @@ class ModularAssistiveDrivingSystem:
       if self.selfdrive.CS_prev.cruiseState.available:
         self.events_sp.add(EventNameSP.lkasDisable)
 
+    if directional_lkas and self.enabled and self.selfdrive.enabled and CS.brakePressed and self.steering_mode_on_brake == MadsSteeringModeOnBrake.PAUSE:
+      self.transition_paused_state()
+
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE:
-      if self.pedal_pressed_non_gas_pressed(CS):
+      if self.pedal_pressed_non_gas_pressed(CS) or (directional_lkas and self.enabled and CS.brakePressed):
         if self.enabled:
           self.events_sp.add(EventNameSP.lkasDisable)
         else:
@@ -218,15 +229,76 @@ class ModularAssistiveDrivingSystem:
     self.events.remove(EventName.pedalPressed)
     self.events.remove(EventName.wrongCruiseMode)
 
-  def update(self, CS: structs.CarState):
+  def _panda_allows_steering(self, now: int) -> bool:
+    sm = self.selfdrive.sm
+    timestamp = sm.logMonoTime["pandaStates"]
+    if not sm.valid["pandaStates"] or not sm.alive["pandaStates"] or not 0 <= now - timestamp <= PANDA_TIMEOUT_NS:
+      return False
+    if self._request_ns is not None and timestamp <= self._request_ns:
+      return False
+    states = sm["pandaStates"]
+    if not states or not self.CP.safetyConfigs or any(ps.safetyModel not in IGNORED_SAFETY_MODES for ps in list(states)[1:]):
+      return False
+    ps = states[0]
+    return (ps.safetyModel == SafetyModel.subaru and ps.safetyParam == self.CP.safetyConfigs[0].safetyParam and
+            ps.alternativeExperience == self.CP.alternativeExperience and bool(ps.alternativeExperience & ALTERNATIVE_EXPERIENCE.ENABLE_MADS) and
+            not ps.safetyRxChecksInvalid and ps.controlsAllowedLateral)
+
+  def _check_directional_permission(self, CS: structs.CarState, now: int, fresh: bool):
+    # Keep both the engagement alert and the state transition pending until a
+    # post-request Panda sample confirms independent lateral permission.
+    resume = self.events_sp.has(EventNameSP.silentLkasEnable)
+    requested = self.events_sp.has(EventNameSP.lkasEnable)
+    # Events can contain duplicates and remove() consumes only one occurrence.
+    for events, names in ((self.events, (EventName.pcmEnable, EventName.buttonEnable)),
+                          (self.events_sp, (EventNameSP.lkasEnable, EventNameSP.silentLkasEnable))):
+      for name in names:
+        while events.has(name):
+          events.remove(name)
+    off = any(be.type == ButtonType.lkas and not be.pressed for be in CS.buttonEvents)
+    blocked = (off or not CS.cruiseState.available or not CS.canValid or not fresh or
+               (CS.brakePressed and self.steering_mode_on_brake != MadsSteeringModeOnBrake.REMAIN_ACTIVE) or
+               any(self.state_machine.check_contains(et) for et in (ET.NO_ENTRY, ET.USER_DISABLE, ET.IMMEDIATE_DISABLE)))
+    alerts = self.selfdrive.state_machine.current_alert_types
+    # A paused system generates a new resume event every tick. A lost sample
+    # must not let it silently restart the permission timeout.
+    if self.enabled and self._request_ns is not None and blocked and not off:
+      self.events_sp.add(EventNameSP.manualSteeringRequired)
+    if blocked and (requested or self._request_ns is not None) and not off and not self.enabled:
+      self.events_sp.add(EventNameSP.manualSteeringRequired)
+      alerts.append(ET.USER_DISABLE if self.selfdrive.enabled or not self.state_machine.check_contains(ET.NO_ENTRY) else ET.NO_ENTRY)
+    if blocked or (self.enabled and not resume):
+      self._request_ns = None
+    elif (requested or resume) and self._request_ns is None:
+      self._request_ns = now
+
+    if self._request_ns is not None:
+      if now - self._request_ns > PANDA_TIMEOUT_NS:
+        self._request_ns = None
+        self.events_sp.add(EventNameSP.controlsMismatchLateral)
+        self.events_sp.add(EventNameSP.manualSteeringRequired)
+        alerts.append(ET.USER_DISABLE if self.selfdrive.enabled else ET.NO_ENTRY)
+      elif self._panda_allows_steering(now):
+        self._request_ns = None
+        self.events_sp.add(EventNameSP.silentLkasEnable if resume else EventNameSP.lkasEnable)
+    elif self.active and not self.events_sp.contains(ET.USER_DISABLE) and not self._panda_allows_steering(now):
+      self.events_sp.add(EventNameSP.controlsMismatchLateral)
+      if self.selfdrive.enabled:
+        alerts.append(ET.IMMEDIATE_DISABLE)
+
+  def update(self, CS: structs.CarState, *, fresh: bool = True):
     if not self.enabled_toggle:
       return
 
-    self.data_sample()
+    directional = uses_directional_lkas(self.CP)
+    if not directional:
+      self.data_sample()
 
     self.update_events(CS)
 
     if not self.CP.passive and self.selfdrive.initialized:
+      if directional:
+        self._check_directional_permission(CS, time.clock_gettime_ns(PANDA_CLOCK), fresh)
       self.enabled, self.active = self.state_machine.update()
 
     # Copy of previous SelfdriveD states for MADS events handling

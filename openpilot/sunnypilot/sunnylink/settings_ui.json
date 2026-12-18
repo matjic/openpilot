@@ -19,7 +19,7 @@
               "key": "Mads",
               "widget": "toggle",
               "title": "Enable Modular Assistive Driving System (MADS)",
-              "description": "Enable MADS. Disable toggle to revert back to stock sunnypilot engagement/disengagement.",
+              "description": "Enable MADS. On Outbacks with detected cruise buttons, press Lane Centering separately to start steering with MADS. Neither Cruise Main nor adaptive cruise control (ACC) starts steering. Turn MADS off for standard sunnypilot engagement and disengagement.",
               "enablement": [
                 {
                   "type": "offroad_only"
@@ -42,7 +42,7 @@
                   "key": "MadsMainCruiseAllowed",
                   "widget": "toggle",
                   "title": "Toggle with Main Cruise",
-                  "description": "Cruise Main alone cannot enable lane centering on Outbacks with detected cruise buttons. For vehicles without an LFA/LKAS button, disabling this can prevent lateral engagement.",
+                  "description": "On Outbacks with detected cruise buttons, press Lane Centering separately to start steering. Cruise Main alone cannot start steering. For vehicles without an LFA/LKAS button, disabling this can prevent lateral engagement.",
                   "enablement": [
                     {
                       "type": "offroad_only"
@@ -77,6 +77,11 @@
                           }
                         ]
                       }
+                    },
+                    {
+                      "type": "capability",
+                      "field": "subaru_directional_lkas",
+                      "equals": false
                     }
                   ]
                 },
@@ -84,7 +89,7 @@
                   "key": "MadsUnifiedEngagementMode",
                   "widget": "toggle",
                   "title": "Unified Engagement Mode (UEM)",
-                  "description": "Engage lateral and longitudinal control with cruise control engagement. Note: Once lateral control is engaged via UEM, it will remain engaged until it is manually disabled via the MADS button or car shut off.",
+                  "description": "Engage steering and speed control together when cruise control engages. Steering stays active until you disable it with the MADS button or turn off the car. On Outbacks with detected cruise buttons, this setting has no effect. Press Lane Centering separately to start steering.",
                   "enablement": [
                     {
                       "type": "offroad_only"
@@ -119,6 +124,11 @@
                           }
                         ]
                       }
+                    },
+                    {
+                      "type": "capability",
+                      "field": "subaru_directional_lkas",
+                      "equals": false
                     }
                   ]
                 },

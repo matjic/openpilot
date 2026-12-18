@@ -7,7 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 from collections.abc import Callable
 import raylib_nb as rl
 
-from opendbc.car.subaru.values import CAR as SUBARU, SubaruFlags
+from opendbc.car.subaru.values import uses_directional_lkas
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
@@ -23,6 +23,8 @@ MADS_STEERING_MODE_OPTIONS = [
   (tr("Disengage"), tr_noop("Disengage: ALC will disengage when the brake pedal is pressed.")),
 ]
 
+MADS_OUTBACK_DESC = tr("With MADS on, press Lane Centering separately to start steering on this Outback. " +
+                       "Neither Cruise Main nor adaptive cruise control (ACC) starts steering.")
 MADS_MAIN_CRUISE_BASE_DESC = tr("Note: For vehicles without LFA/LKAS button, disabling this will prevent lateral control engagement.")
 MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC = "{engage}<br><h4>{note}</h4>".format(
   engage=tr("Engage lateral and longitudinal control with cruise control engagement."),
@@ -131,17 +133,18 @@ class MadsSettingsLayout(Widget):
       self._steering_mode.action_item.set_selected_button(MadsSteeringModeOnBrake.DISENGAGE)
       self._steering_mode.action_item.set_enabled_buttons({MadsSteeringModeOnBrake.DISENGAGE})
     else:
-      cp = ui_state.CP
-      directional = cp is not None and cp.carFingerprint == SUBARU.SUBARU_OUTBACK and bool(cp.flags & SubaruFlags.HAS_CRUISE_BUTTONS)
-      self._main_cruise_toggle.action_item.set_enabled(not directional)
-      if directional:
-        self._main_cruise_toggle.action_item.set_state(False)
-        self._main_cruise_toggle.set_description(tr("Cruise Main alone cannot enable lane centering on this Outback."))
-      else:
-        self._main_cruise_toggle.set_description(MADS_MAIN_CRUISE_BASE_DESC)
-
-      self._unified_engagement_toggle.action_item.set_enabled(True)
-      self._unified_engagement_toggle.set_description(MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC)
+      directional = uses_directional_lkas(ui_state.CP)
+      for toggle, param, description in (
+        (self._main_cruise_toggle, "MadsMainCruiseAllowed", MADS_MAIN_CRUISE_BASE_DESC),
+        (self._unified_engagement_toggle, "MadsUnifiedEngagementMode", MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC),
+      ):
+        if directional:
+          toggle.action_item.set_state(False)
+        elif not toggle.action_item.enabled:
+          # Restore the saved preference when the detected vehicle changes.
+          toggle.action_item.set_state(ui_state.params.get_bool(param))
+        toggle.action_item.set_enabled(not directional)
+        toggle.set_description(MADS_OUTBACK_DESC if directional else description)
 
       self._steering_mode.action_item.set_enabled(True)
       self._steering_mode.action_item.set_enabled_buttons(None)

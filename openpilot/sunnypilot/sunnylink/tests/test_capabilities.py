@@ -12,7 +12,9 @@ the same commit so the bump shows up in code review.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 
+from opendbc.car.subaru.values import CAR, SubaruFlags
 from openpilot.sunnypilot.sunnylink.capabilities import (
   CAPABILITY_DEFAULTS,
   CAPABILITY_FIELDS,
@@ -65,6 +67,17 @@ class TestProtocolVersion(OpenpilotTestCase):
 
 
 class TestOpaquePerBrandFlags(OpenpilotTestCase):
+  def test_outback_requires_detected_buttons_for_directional_lkas(self):
+    caps = {"brand": "subaru"}
+    cp = SimpleNamespace(brand="subaru", carFingerprint=CAR.SUBARU_OUTBACK, flags=SubaruFlags.HAS_CRUISE_BUTTONS, dashcamOnly=False)
+    _resolve_brand_capabilities(caps, str(CAR.SUBARU_OUTBACK), None)
+    assert caps["subaru_directional_lkas"] is False
+    _resolve_brand_capabilities(caps, None, cp)
+    assert caps["subaru_directional_lkas"] is True
+    cp.flags = 0
+    _resolve_brand_capabilities(caps, None, cp)
+    assert caps["subaru_directional_lkas"] is False
+
   def test_subaru_bundle_overrides_generic_stop_and_go(self):
     for platform, expected in (("SUBARU_ASCENT", True), ("SUBARU_FORESTER_2022", False), ("SUBARU_UNKNOWN", False), ("", False)):
       caps = {"brand": "subaru", "has_stop_and_go": True}

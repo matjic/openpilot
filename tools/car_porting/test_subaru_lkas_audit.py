@@ -13,6 +13,10 @@ from tools.car_porting.subaru_lkas_audit import audit, segments
 
 
 class TestLkasPolicy(unittest.TestCase):
+  def test_missing_segment(self):
+    with self.assertRaisesRegex(ValueError, "consecutive segments"):
+      audit([(2, Path("drive--2/rlog.zst")), (4, Path("drive--4/rlog.zst"))])
+
   def setUp(self):
     self.cp = structs.CarParams(brand="subaru", carFingerprint=CAR.SUBARU_OUTBACK, flags=SubaruFlags.HAS_CRUISE_BUTTONS.value)
     self.decoder = MadsCarState(self.cp, structs.CarParamsSP())
@@ -35,7 +39,7 @@ class TestLkasPolicy(unittest.TestCase):
     acc = cs.cruiseState.enabled
     policy = ModularAssistiveDrivingSystem.__new__(ModularAssistiveDrivingSystem)
     policy.CP = self.cp
-    policy.selfdrive = SimpleNamespace(CS_prev=self.previous, enabled=acc, enabled_prev=acc)
+    policy.selfdrive = SimpleNamespace(CS_prev=self.previous, enabled=acc, enabled_prev=acc and not pcm_enable)
     policy.enabled = enabled
     policy.main_enabled_toggle = toggle
     policy.no_main_cruise = policy.allow_always = False
@@ -174,9 +178,12 @@ class TestLkasPolicy(unittest.TestCase):
             self.assertTrue(cs.canValid)
             presses += edges.count(True)
             releases += edges.count(False)
-          if edges or previous.cruiseState.available != cs.cruiseState.available:
+          pcm_enable = cs.cruiseState.enabled and not previous.cruiseState.enabled
+          if edges or previous.cruiseState.available != cs.cruiseState.available or pcm_enable:
             self.previous = previous
-            actions = self.actions(cs, enabled, True)
+            actions = self.actions(cs, enabled, True, pcm_enable=pcm_enable)
+            if pcm_enable:
+              self.assertIn(EventName.pcmEnable, self.removed)
             if EventNameSP.lkasEnable in actions:
               self.assertFalse(enabled)
               self.assertEqual(edges, [True])
@@ -203,3 +210,128 @@ class TestLkasPolicy(unittest.TestCase):
       matches = [e for e in edges if e["baseline_decoder"] == action]
       self.assertEqual(len(matches), count)
       self.assertTrue(all((e["mads_before"] != e["mads_after"]) == changed for e in matches))
+
+
+class TestDirectionalPermission(unittest.TestCase):
+  def setUp(self):
+    from unittest.mock import MagicMock, patch
+    from opendbc.safety import ALTERNATIVE_EXPERIENCE
+    from openpilot.selfdrive.selfdrived.events import Events
+    from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+    from openpilot.sunnypilot.mads.state import StateMachine
+
+    fp = gen_empty_fingerprint()
+    fp[1][0x146] = 8
+    cp = CarInterface.get_params(CAR.SUBARU_OUTBACK, fp, [], False, False, False)
+    cp.alternativeExperience = ALTERNATIVE_EXPERIENCE.ENABLE_MADS
+    self.ps = SimpleNamespace(safetyModel=cp.safetyConfigs[0].safetyModel, safetyParam=cp.safetyConfigs[0].safetyParam,
+                              alternativeExperience=cp.alternativeExperience, safetyRxChecksInvalid=False, controlsAllowedLateral=True)
+    self.now = 1_000_000_000
+    self.sm = MagicMock()
+    self.sm.__getitem__.return_value = [self.ps]
+    self.sm.logMonoTime = {"pandaStates": self.now}
+    self.sm.valid = {"pandaStates": True}
+    self.sm.alive = {"pandaStates": True}
+    clock = patch("openpilot.sunnypilot.mads.mads.time.clock_gettime_ns", side_effect=lambda _: self.now)
+    clock.start()
+    self.addCleanup(clock.stop)
+    p = self.policy = ModularAssistiveDrivingSystem.__new__(ModularAssistiveDrivingSystem)
+    p.CP = cp
+    p.events, p.events_sp = Events(), EventsSP()
+    p.selfdrive = SimpleNamespace(CS_prev=structs.CarState(), enabled=True, enabled_prev=False, initialized=True, sm=self.sm,
+                                  events=p.events, events_sp=p.events_sp, state_machine=SimpleNamespace(current_alert_types=[]))
+    p.selfdrive.CS_prev.cruiseState.available = True
+    p.enabled_toggle = p.main_enabled_toggle = p.unified_engagement_mode = True
+    p.enabled = p.active = p.no_main_cruise = p.allow_always = False
+    p.steering_mode_on_brake = p.lateral_mismatch_counter = 0
+    p._request_ns = None
+    p.state_machine = StateMachine(p)
+
+  def tick(self, edge=None, *, elapsed=10, report=False, brake=False, pcm=False, fresh=True):
+    p = self.policy
+    self.now += elapsed * 1_000_000
+    if report:
+      self.sm.logMonoTime["pandaStates"] = self.now
+    p.events.clear()
+    p.events_sp.clear()
+    p.selfdrive.state_machine.current_alert_types.clear()
+    for _ in range(int(pcm)):
+      p.events.add(EventName.pcmEnable)
+    cs = structs.CarState(canValid=True, brakePressed=brake)
+    cs.cruiseState.available = cs.cruiseState.enabled = True
+    if edge is not None:
+      cs.buttonEvents = [structs.CarState.ButtonEvent(type="lkas", pressed=edge)]
+    p.update(cs, fresh=fresh)
+    p.selfdrive.CS_prev = cs
+    return p.active
+
+  def test_acc_cannot_grant_or_mask_loss(self):
+    from openpilot.selfdrive.selfdrived.events import ET
+    self.assertFalse(self.tick(pcm=2))
+    self.assertFalse(self.tick(True, report=True))
+    self.assertFalse(self.policy.events_sp.has(EventNameSP.lkasEnable))
+    self.assertFalse(self.tick())
+    self.assertTrue(self.tick(report=True))
+    self.assertTrue(self.policy.events_sp.has(EventNameSP.lkasEnable))
+    self.ps.controlsAllowedLateral = False
+    self.assertFalse(self.tick(report=True))
+    self.assertIn(ET.IMMEDIATE_DISABLE, self.policy.selfdrive.state_machine.current_alert_types)
+    self.ps.controlsAllowedLateral = True
+    self.assertFalse(self.tick(report=True))
+
+  def test_off_and_missing_car_state_cancel_pending(self):
+    self.assertFalse(self.tick(True))
+    self.assertFalse(self.tick(False, report=True))
+    self.assertFalse(self.tick(report=True))
+    self.assertFalse(self.tick(True))
+    self.assertFalse(self.tick(report=True, fresh=False))
+    self.assertFalse(self.tick(report=True))
+
+  def test_wrong_or_missing_permission_times_out(self):
+    from openpilot.selfdrive.selfdrived.events import ET
+    self.assertFalse(self.tick(True))
+    self.sm.__getitem__.return_value = []
+    self.assertFalse(self.tick(report=True))
+    self.sm.__getitem__.return_value = [self.ps]
+    self.ps.safetyParam = 1
+    self.assertFalse(self.tick(report=True))
+    self.ps.safetyParam = self.policy.CP.safetyConfigs[0].safetyParam
+    self.sm.valid["pandaStates"] = False
+    self.assertFalse(self.tick(report=True))
+    self.sm.valid["pandaStates"] = True
+    self.assertFalse(self.tick(elapsed=221, report=True))
+    self.assertIn(ET.USER_DISABLE, self.policy.selfdrive.state_machine.current_alert_types)
+    self.assertFalse(self.tick(report=True))
+
+  def test_brake_pause_needs_fresh_permission(self):
+    from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+    self.policy.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    self.assertFalse(self.tick(True))
+    self.assertTrue(self.tick(report=True))
+    self.assertFalse(self.tick(brake=True))
+    self.assertTrue(self.policy.enabled)
+    self.assertFalse(self.tick())
+    self.assertTrue(self.tick(report=True))
+    self.assertFalse(self.tick(elapsed=251))
+    self.assertFalse(self.policy.enabled)
+
+  def test_missing_sample_cancels_brake_resume(self):
+    from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+    self.policy.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    self.assertFalse(self.tick(True))
+    self.assertTrue(self.tick(report=True))
+    self.assertFalse(self.tick(brake=True))
+    self.assertFalse(self.tick())
+    self.assertFalse(self.tick(fresh=False))
+    self.assertFalse(self.policy.enabled)
+    self.assertFalse(self.tick(elapsed=2000, report=True))
+
+  def test_brake_disengage_and_same_batch_release(self):
+    from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+    self.policy.steering_mode_on_brake = MadsSteeringModeOnBrake.DISENGAGE
+    self.assertFalse(self.tick(True))
+    self.assertTrue(self.tick(report=True))
+    self.assertFalse(self.tick(brake=True))
+    self.assertFalse(self.policy.enabled)
+    self.assertFalse(self.tick(True))
+    self.assertFalse(self.tick(report=True))

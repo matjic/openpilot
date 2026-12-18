@@ -3,6 +3,7 @@ import argparse
 import json
 from bisect import bisect_right
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 
 import zstandard
@@ -15,6 +16,9 @@ from tools.car_porting.subaru_acc import MS, segments
 
 
 def audit(files):
+  files = list(files)
+  if any(b != a + 1 for (a, _), (b, _) in pairwise(files)):
+    raise ValueError("LKAS audit requires consecutive segments to establish HUD transitions")
   dbc = DBC[CAR.SUBARU_OUTBACK][Bus.pt]
   cam = CANParser(dbc, [("ES_LKAS_State", float("nan"))], CanBus.camera)
   alt = CANParser(dbc, [("Cruise_Buttons", float("nan"))], CanBus.alt)

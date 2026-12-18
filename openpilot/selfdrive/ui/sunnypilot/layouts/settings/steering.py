@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import uses_directional_lkas
 from enum import IntEnum
 
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -13,7 +14,7 @@ from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, sim
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.lane_change_settings import LaneChangeSettingsLayout
-from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.mads_settings import MadsSettingsLayout
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.mads_settings import MADS_OUTBACK_DESC, MadsSettingsLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.torque_settings import TorqueSettingsLayout
 
 
@@ -121,7 +122,9 @@ class SteeringLayout(Widget):
     super()._update_state()
 
     torque_allowed = ui_state.CP is not None and ui_state.CP.steerControlType == car.CarParams.SteerControlType.torque
-    if ui_state.CP is not None:
+    if uses_directional_lkas(ui_state.CP):
+      self._mads_toggle.set_description(f"<b>{MADS_OUTBACK_DESC}</b><br><br>{self._mads_base_desc}")
+    elif ui_state.CP is not None:
       mads_main_desc = self._mads_limited_desc if self._mads_settings_layout._mads_limited_settings() else self._mads_full_desc
       self._mads_toggle.set_description(f"<b>{mads_main_desc}</b><br><br>{self._mads_base_desc}")
     else:

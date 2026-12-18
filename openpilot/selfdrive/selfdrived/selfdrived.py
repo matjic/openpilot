@@ -535,6 +535,7 @@ class SelfdriveD:
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
+    self.car_state_fresh = _car_state is not None and _car_state.valid
     CS = _car_state.carState if _car_state else self.CS_prev
 
     self.sm.update(0)
@@ -659,7 +660,7 @@ class SelfdriveD:
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
     if not self.CP.notCar:
-      self.mads.update(CS)
+      self.mads.update(CS, fresh=self.car_state_fresh)
     self.update_alerts(CS)
 
     self.button_state_tracker.update(CS)

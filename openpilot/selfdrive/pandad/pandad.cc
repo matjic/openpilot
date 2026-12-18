@@ -11,6 +11,7 @@
 #include "openpilot/cereal/gen/cpp/car.capnp.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "openpilot/cereal/services.h"
+#include "opendbc/safety/sunnypilot/mads_declarations.h"
 #include "common/ratekeeper.h"
 #include "common/swaglog.h"
 #include "common/timing.h"
@@ -133,8 +134,14 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setSbu1Voltage(health.sbu1_voltage_mV / 1000.0f);
   ps.setSbu2Voltage(health.sbu2_voltage_mV / 1000.0f);
   ps.setSoundOutputLevel(health.sound_output_level_pkt);
-  ps.setControlsAllowedLateral(health.controls_allowed_sp_pkt & 1);
-  ps.setControlsAllowedLongitudinal((health.controls_allowed_sp_pkt >> 1) & 1);
+  // Older firmware folds ACC into bit 0 and leaves the directional permission bit clear.
+  constexpr uint16_t outback_flags = 1U | 8U;  // SubaruSafetyFlags.GEN2 | OUTBACK_LKAS
+  const bool directional = cereal::CarParams::SafetyModel(health.safety_mode_pkt) == cereal::CarParams::SafetyModel::SUBARU &&
+                           (health.safety_param_pkt & outback_flags) == outback_flags &&
+                           (health.alternative_experience_pkt & ALT_EXP_ENABLE_MADS) != 0U;
+  const auto lateral_mask = directional ? HEALTH_SP_OUTBACK_MADS_LATERAL : HEALTH_SP_LATERAL;
+  ps.setControlsAllowedLateral((health.controls_allowed_sp_pkt & lateral_mask) != 0U);
+  ps.setControlsAllowedLongitudinal((health.controls_allowed_sp_pkt & HEALTH_SP_LONGITUDINAL) != 0U);
 }
 
 void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const can_health_t &can_health) {
