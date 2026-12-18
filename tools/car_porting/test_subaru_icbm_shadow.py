@@ -122,6 +122,10 @@ class TestShadow(unittest.TestCase):
     self.data["Cruise_Status"]["Cruise_Set_Speed"] = 31
     self.assertIn("unchanged_goal", self.tick()["reasons"])
     self.data["Cruise_Status"]["Cruise_Set_Speed"] = 30
+    self.plan.vTarget = 32 * CV.MPH_TO_MS
+    row = self.tick()
+    self.assertIn("unreachable_tap", row["reasons"])
+    self.assertIn("unchanged_goal", row["reasons"])
     self.plan.vTarget = 35 * CV.MPH_TO_MS
     row = self.tick()
     self.assertEqual((row["direction"], row["decision"]), ("increase", "suppress"))

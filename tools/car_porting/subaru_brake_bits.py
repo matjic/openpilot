@@ -79,7 +79,7 @@ class BrakeBitSearch:
         for bit in np.flatnonzero(valid).tolist():
           mask = (1 << bit).to_bytes(size, "little")
           fields = [s.name for s in msg.sigs.values() if s.get_raw_value(mask)] if msg and msg.size == size else []
-          if any(field in ("COUNTER", "CHECKSUM") for field in fields):
+          if any(field.upper() in ("COUNTER", "CHECKSUM") for field in fields):
             continue
           candidates.append({"bus": bus, "address": hex(address), "length": size, "bit": bit,
                              "applied_value": int(not polarity[bit]), "dbc_fields": fields,

@@ -12,7 +12,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus
 from opendbc.car.subaru.values import CAR, DBC
 from openpilot.cereal import log
-from tools.car_porting.subaru_brakes import BrakeMonitor, MS
+from tools.car_porting.subaru_brakes import BrakeMonitor, MS, route_events
 from tools.car_porting.subaru_eyesight import live_events, main
 
 
@@ -102,14 +102,46 @@ class TestBrakeMonitor(unittest.TestCase):
     last = [r for r in rows if r["event"] == "brake_transition"][-1]
     self.assertNotIn("Brake", last["preceding"])
 
+  def test_rejected_duplicate_clears_transition(self):
+    batch = self.batch(20, ("Brake_Status", 1, {"Brake": 1}), ("Brake_Status", 1, {}))
+    batch.can[1].dat = b""
+    rows = self.observe(self.batch(10, ("Brake_Status", 1, {}), ("ES_Distance", 1, {})), batch, self.epb(30, 1))
+    last = [r for r in rows if r["event"] == "brake_transition"][-1]
+    self.assertNotIn("Brake", last["preceding"])
+    self.assertEqual(self.monitor.counts["rejected"], 1)
+
   def test_live_subscriptions(self):
     messaging = Mock()
-    messaging.recv_one.return_value = self.epb(50, 1)
-    messaging.drain_sock.return_value = [self.bookmark(40)]
+    messaging.recv_one.side_effect = [self.epb(50, 1), self.epb(100, 0), self.epb(200, 0), self.epb(310, 0)]
+    messaging.drain_sock.side_effect = [[self.bookmark(40)], [self.bookmark(80), self.bookmark(200)], [], []]
     with patch("openpilot.cereal.messaging", messaging, create=True):
       events = live_events()
-      self.assertEqual([next(events).which(), next(events).which()], ["userBookmark", "can"])
+      ordered = [next(events) for _ in range(6)]
+      self.assertEqual([e.logMonoTime // MS for e in ordered], [40, 50, 80, 100, 200, 200])
+      self.assertEqual([e.which() for e in ordered[-2:]], ["can", "userBookmark"])
     self.assertEqual([call.args[0] for call in messaging.sub_sock.call_args_list], ["can", "userBookmark"])
+
+  def test_delayed_bookmark_across_segments(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      files = []
+      for i, events in enumerate([[self.epb(10, 0), self.epb(50, 1), self.epb(100, 0)], [self.bookmark(80)]]):
+        path = Path(tmp) / str(i)
+        path.write_bytes(b"".join(e.to_bytes() for e in events))
+        files.append((i, path))
+      rows = self.observe(*route_events(files))
+      mark, = [r for r in rows if r["event"] == "bookmark"]
+      self.assertEqual(mark["context"]["ES_Distance"]["Cruise_EPB"], 1)
+      self.assertEqual([r["offset_ms"] for r in rows if r["event"] == "bookmark_match"], [-30, 20])
+
+  def test_live_late_warning_and_clock_reset(self):
+    messaging = Mock()
+    messaging.recv_one.side_effect = [self.epb(50, 1), self.epb(200, 0), self.epb(210, 1), self.epb(10, 0), KeyboardInterrupt]
+    messaging.drain_sock.side_effect = [[], [], [self.bookmark(40)], []]
+    received = []
+    with patch("openpilot.cereal.messaging", messaging, create=True), redirect_stderr(io.StringIO()) as err, self.assertRaises(KeyboardInterrupt):
+      received.extend(live_events())
+    self.assertIn("Late bookmark", err.getvalue())
+    self.assertEqual([e.logMonoTime // MS for e in received], [50, 40, 200, 210, 10])
 
   def test_cli_across_segments(self):
     with tempfile.TemporaryDirectory() as tmp:

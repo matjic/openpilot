@@ -41,10 +41,12 @@ def windows(frames):
   # Keep samples around the HUD changes separate from Main screening.
   for k in result:
     t, x = decode(frames[k])
-    targets = edges[:, None] + np.arange(-200, 101, 20)
-    indices = t.searchsorted(targets)
-    i = indices.clip(max=len(t) - 1)
-    result[k] += (x[i], (indices < len(t)) & (t[i] - targets <= 60) & (t[i] <= edges[:, None] + 100))
+    # Include every frame in the closed interval, even between 20 ms grid points.
+    first = t.searchsorted(edges - 200)
+    stop = t.searchsorted(edges + 100, side="right")
+    indices = first[:, None] + np.arange((stop - first).max(initial=0))
+    valid = indices < stop[:, None]
+    result[k] += (x[np.where(valid, indices, 0)], valid)
   return result
 
 

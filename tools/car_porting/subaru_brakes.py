@@ -1,5 +1,6 @@
 """Passive Gen 2 Outback brake observations for the EyeSight monitor."""
 import bz2
+import heapq
 from collections import Counter, deque
 
 from opendbc.can import CANParser
@@ -48,6 +49,16 @@ def brake_events(path):
   for event in log.Event.read_multiple_bytes(data):
     if event.which() in ("can", "userBookmark"):
       yield event
+
+
+def route_events(files):
+  # Loggerd drains each socket separately. Collect the sparse bookmarks across
+  # segment boundaries, copying them so they don't retain entire rlog buffers.
+  # Leave CAN in recorded order so clock reversals still invalidate the baseline.
+  marks = [event.as_builder() for _, path in files for event in brake_events(path) if event.which() == "userBookmark"]
+  marks.sort(key=lambda event: event.logMonoTime)
+  can = (event for _, path in files for event in brake_events(path) if event.which() == "can")
+  yield from heapq.merge(can, marks, key=lambda event: event.logMonoTime)
 
 
 def decode(name, signals, values):
@@ -143,7 +154,8 @@ class BrakeMonitor:
       if len(frame.dat) != 8 or not parser.update([(now, [(frame.address, frame.dat, frame.src)])]):
         self.counts["rejected"] += 1
         self.samples.pop(name, None)
-        self.last_transition.pop(TIMED.get(name), None)
+        # Invalidate in frame order, including after a valid change in this batch.
+        updates.append((frame.src, name, None, None))
         continue
       self.counts[name] += 1
       values = decode(name, signals, parser.vl[name])
@@ -165,6 +177,9 @@ class BrakeMonitor:
         self.counts[f"EPB_with_{field}_{value if value is not None else 'unknown'}"] += asserted
 
     for bus, name, old, values in updates:
+      if values is None:
+        self.last_transition.pop(TIMED.get(name), None)
+        continue
       record = {"event": "brake_signal", "time_ns": now, "bus": bus, "message": name, "initial": old is None, "values": values}
       field = TIMED.get(name)
       if field and old is not None and old[field] != values[field]:

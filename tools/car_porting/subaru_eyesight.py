@@ -2,14 +2,14 @@
 import argparse
 import json
 import sys
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, uds
 from opendbc.car.subaru.values import CAR, DBC, CanBus, GEN2_ES_BUTTONS_DID, GLOBAL_ES_ADDR
 
-from tools.car_porting.subaru_brakes import STREAMS, BrakeMonitor, brake_events
+from tools.car_porting.subaru_brakes import MS, STREAMS, BrakeMonitor, route_events
 
 RESPONSE_ADDR = uds.get_rx_addr_for_tx_addr(GLOBAL_ES_ADDR)
 READ = uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER
@@ -174,11 +174,36 @@ def live_events():
   from openpilot.cereal import messaging
   sock = messaging.sub_sock("can")
   marks = messaging.sub_sock("userBookmark")
+  can = deque()
+  bookmarks = deque()
+  emitted = None
   while True:
-    event = messaging.recv_one(sock)
+    try:
+      event = messaging.recv_one(sock)
+    except KeyboardInterrupt:
+      yield from sorted([*can, *bookmarks], key=lambda e: e.logMonoTime)
+      raise
     if event is None:
       continue
-    yield from sorted([event, *messaging.drain_sock(marks)], key=lambda e: e.logMonoTime)
+    if can and event.logMonoTime < can[-1].logMonoTime:
+      yield from sorted([*can, *bookmarks], key=lambda e: e.logMonoTime)
+      can.clear()
+      bookmarks.clear()
+      emitted = None
+    can.append(event)
+    bookmarks.extend(messaging.drain_sock(marks))
+    # Both sockets are FIFO. Wait for CAN to catch up to queued bookmarks,
+    # allowing 100 ms for late delivery from the UI. CAN wins timestamp ties.
+    cutoff = event.logMonoTime - 100 * MS
+    while can or bookmarks:
+      queue = bookmarks if bookmarks and (not can or bookmarks[0].logMonoTime < can[0].logMonoTime) else can
+      if queue[0].logMonoTime > cutoff:
+        break
+      item = queue.popleft()
+      if emitted is not None and item.logMonoTime < emitted and queue is bookmarks:
+        print("Late bookmark, replay the rlog for accurate context", file=sys.stderr)
+      emitted = item.logMonoTime
+      yield item
 
 
 def recorded_events(filename):
@@ -217,7 +242,7 @@ def main():
       parser.error(str(exc))
     if files[-1][0] - files[0][0] + 1 != len(files):
       parser.error("Use consecutive segments from one route for bookmark matching")
-    events = (event for _, path in files for event in brake_events(path))
+    events = route_events(files)
   print("Passive only. No diagnostic replies are expected unless another device requests them.", file=sys.stderr)
   try:
     for event in events:

@@ -106,6 +106,11 @@ def simulate(start, goal, *, metric=False, model="tap", guarded=False, ticks=300
       updated = pending[1]
       overshoots += target == goal or (target - goal) * (updated - goal) < 0
       target = updated
+      # Only the lagging channel has queued reports. When the input model changes,
+      # its new immediate sample supersedes all of them, including ties at this tick.
+      immediate_channel = "status" if sustained else "dash"
+      if reports and reports[0][1] == immediate_channel:
+        reports.clear()
       if sustained:
         status = target
         heappush(reports, (tick + hold_lag, "dash", target))

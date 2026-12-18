@@ -101,6 +101,8 @@ Use a separate observation of the parking-brake indicator to label each bookmark
 
 `brake_signal` shows initial values and changes. Brake_Pedal, Throttle_Pedal and EyeSight Brake_Pressure include raw counts and nonzero flags. Brake_Pressure_L_R (0x138) adds Brake_1 and Brake_2 as raw counts. No physical units, sensor locations or VDC/Auto Vehicle Hold attribution have been verified for these two channels. An `edge` on Cruise_EPB or Cruise_Hold includes the most recent context from the CAN batch. Missing streams are omitted and samples older than 350 ms appear as null. A CAN gap, reversed time or invalid batch resets the baseline. The first sample after a reset cannot establish an edge.
 
+Replay reads the route twice to merge bookmarks with CAN by device timestamp across segment boundaries. Live monitoring buffers 100 ms of CAN to allow for delayed bookmarks and warns on stderr if a bookmark arrives too late. Use replay to recover the context in that case. Both modes process CAN first when timestamps match.
+
 `bookmark_match` pairs each bookmark with every observed EPB or hold edge within three seconds. Positive offsets mean the edge followed the bookmark. A match is timing evidence only. Check the summary on stderr for missing streams, rejected frames and counts of asserted EPB samples by Main, ACC and hold state. An absent or stale signal is unknown.
 
 Across the two December 16 recordings, ACC was active for all 2,216 asserted Cruise_EPB samples. Cruise_Hold was active for 2,199 of them. Fifteen of the exceptions followed hold releases and two were isolated one-frame pulses. These observations do not establish manual parking-brake or Auto Vehicle Hold status. No output from this monitor feeds vehicle control.

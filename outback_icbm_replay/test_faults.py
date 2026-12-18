@@ -13,6 +13,18 @@ def at(run, tick):
 
 
 class TestAdaptiveFaults(unittest.TestCase):
+  def test_tap_supersedes_delayed_sustained_dashboard(self):
+    for lag in (17, 35):
+      with self.subTest(lag=lag):
+        # Sustained step at 60, tap at 77. The old dashboard report is due at or after the tap.
+        run = simulate(45, 46, model="adaptive", guarded=True, first=10, hold_lag=lag,
+                       events=[("drop_status", 59, 16)], retarget=(65, 50))
+        self.assertEqual([(p["tick"], p["delivered"]) for p in run["trace"] if p["delivered"] is not None],
+                         [(60, 46), (77, 50)])
+        self.assertEqual(at(run, 77)["status"], 46)
+        self.assertTrue(all(p["speed"] == 50 for p in run["trace"] if p["tick"] >= 77))
+        self.assertTrue(run["settled"])
+
   def test_missing_at_startup(self):
     for fault, source in (("drop_dash", "ES_DashStatus"), ("drop_status", "Cruise_Status"), ("drop_plan", "longitudinalPlanSP")):
       with self.subTest(source=source):

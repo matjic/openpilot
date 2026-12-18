@@ -255,14 +255,15 @@ class Shadow:
     hold = cruise.standstill or dash.get("Cruise_State") in (1, 3)
     fresh_goal = goal is not None and goal >= floor and all(k not in self.invalid and 0 <= ages[k] <= FRESH_MS for k in (PLAN, "Dashlights"))
     self.feedback(cs, cc, status, dash, cluster, units, floor, reasons)
-    self.interventions(now, cs, goal, units, hold, fresh_goal, reasons)
-    self.history(now, direction, cluster, goal, reasons)
     models = {}
     if cluster is not None and goal is not None and min(cluster, goal) >= floor:
       for name, step in (("tap", 5), ("one_unit", 1)):
         models[name] = {"reachable": goal == cluster or goal % step == 0, "next": modeled_step(cluster, goal, step)}
       if not models["tap"]["reachable"]:
         reasons.append("unreachable_tap")
+    # Only a reachable new goal may clear the intervention latch.
+    self.interventions(now, cs, goal, units, hold, fresh_goal, reasons)
+    self.history(now, direction, cluster, goal, reasons)
     proposed = direction in ("increase", "decrease")
     risks = []
     if proposed:

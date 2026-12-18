@@ -1,6 +1,8 @@
 Unreleased
 ========================
-* On Outbacks with a detected cruise-button message, Cruise Main alone no longer enables steering. Use Lane Centering or unified cruise engagement. The sunnypilot resume prompt is disabled pending verification of parking-brake status.
+* On Outbacks with detected cruise buttons, press Lane Centering separately to start steering when MADS is on. Neither Cruise Main nor adaptive cruise control (ACC) starts steering. The sunnypilot resume prompt is disabled pending verification of parking-brake status.
+* Outback MADS now waits for fresh steering permission from Panda. Update sunnypilot, opendbc and Panda together. Old firmware cannot confirm that permission.
+* Speed Limit Assist rejects map updates with missing or expired source timestamps. On vehicles with stock cruise setpoints and openpilot longitudinal control, losing map data retains the existing assisted speed cap until recovery, a manual set-speed change or disengagement.
 * Subaru Manual Parking Brake Mode now requires Stop and Go (Beta). If you previously enabled only Manual Parking Brake Mode, open Vehicle > Subaru Settings while offroad and turn on Stop and Go (Beta) to resume using it.
 
 sunnypilot Version 2026.002.000 (2026-06-28)
