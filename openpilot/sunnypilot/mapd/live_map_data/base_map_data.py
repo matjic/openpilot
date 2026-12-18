@@ -31,6 +31,10 @@ class BaseMapData(ABC):
     pass
 
   @abstractmethod
+  def get_speed_limit_timestamp(self) -> int:
+    pass
+
+  @abstractmethod
   def get_current_speed_limit(self) -> float:
     pass
 
@@ -43,13 +47,16 @@ class BaseMapData(ABC):
     pass
 
   def publish(self) -> None:
+    # Reject pairs replaced while reading the two independent parameter files.
+    source_ms = self.get_speed_limit_timestamp()
     speed_limit = self.get_current_speed_limit()
     next_speed_limit, next_speed_limit_distance = self.get_next_speed_limit_and_distance()
 
     mapd_sp_send = messaging.new_message('liveMapDataSP')
-    mapd_sp_send.valid = self.sm['gpsLocationSP'].gpsOK
+    mapd_sp_send.valid = self.localizer_valid and self.sm.alive['gpsLocationSP'] and self.sm['gpsLocationSP'].gpsOK
     live_map_data = mapd_sp_send.liveMapDataSP
 
+    live_map_data.speedLimitSourceUnixMillis = source_ms if source_ms == self.get_speed_limit_timestamp() else 0
     live_map_data.speedLimitValid = bool(MAX_SPEED_LIMIT > speed_limit > 0)
     live_map_data.speedLimit = speed_limit
     live_map_data.speedLimitAheadValid = bool(MAX_SPEED_LIMIT > next_speed_limit > 0)

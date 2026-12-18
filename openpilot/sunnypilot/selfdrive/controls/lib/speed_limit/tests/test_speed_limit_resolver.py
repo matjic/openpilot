@@ -39,6 +39,7 @@ def setup_sm_mock(mocker):
     'speedLimit': cruise_speed_limit,
   }, mocker)
   live_map_data = create_mock({
+    'speedLimitSourceUnixMillis': int(time.time() * 1e3),  # noqa: TID251
     'speedLimit': live_map_data_limit,
     'speedLimitValid': True,
     'speedLimitAhead': 0.,
@@ -46,11 +47,12 @@ def setup_sm_mock(mocker):
     'speedLimitAheadDistance': 0.,
   }, mocker)
   gps_data = create_mock({
+    'hasFix': True,
     'unixTimestampMillis': time.time() * 1e3,  # noqa: TID251
   }, mocker)
   sm_mock = mocker.MagicMock()
   sm_mock.logMonoTime = {"liveMapDataSP": time.monotonic_ns()}
-  sm_mock.valid = {"liveMapDataSP": True}
+  sm_mock.valid = {"liveMapDataSP": True, "gpsLocation": True, "gpsLocationExternal": True}
   sm_mock.__getitem__.side_effect = lambda key: {
     'carState': car_state,
     'liveMapDataSP': live_map_data,
@@ -152,12 +154,14 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
   def test_map_publication_age(self, resolver_class, mocker):
     resolver = resolver_class()
     resolver.policy = Policy.map_data_only
+    resolver.frame = 1  # Keep the selected policy through the simulated updates.
     sm = setup_sm_mock(mocker)
     sm["carStateSP"].speedLimit = 0.
     now = time.monotonic()
     clock = mocker.patch("time.monotonic", return_value=now)
     sm.logMonoTime["liveMapDataSP"] = int((now - 2.) * 1e9)
     data = sm["liveMapDataSP"]
+    data.speedLimit = 20.
     data.speedLimitAheadValid = True
     data.speedLimitAhead = 10.
     data.speedLimitAheadDistance = 180.
@@ -168,6 +172,22 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     resolver.update(20., sm)
     assert not resolver.speed_limit_valid
     assert not resolver.speed_limit_last_valid
+
+  @parameterized.expand([0., 10., 15.], names=["current"])
+  def test_no_early_increase_when_above_both_limits(self, resolver_class, mocker, current):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_only
+    resolver.frame = 1  # Keep the selected policy through the simulated updates.
+    sm = setup_sm_mock(mocker)
+    data = sm["liveMapDataSP"]
+    data.speedLimitValid = current > 0.
+    data.speedLimit = current
+    data.speedLimitAheadValid = True
+    data.speedLimitAhead = 15.
+    data.speedLimitAheadDistance = 80.
+    resolver.update(20., sm)
+    assert resolver.speed_limit == current
+    assert resolver.distance == 0.
 
   def test_excluded_map_expiry_preserves_last_car_limit(self, resolver_class, mocker):
     resolver = resolver_class()
@@ -190,9 +210,63 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     assert resolver.speed_limit_last == 20.
     assert resolver.speed_limit_final_last == last_final
 
+  def test_slowing_for_lower_limit_does_not_restore_higher_target(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_only
+    resolver.frame = 1  # Keep the selected policy through the simulated updates.
+    sm = setup_sm_mock(mocker)
+    sm["carStateSP"].speedLimit = 0.
+    data = sm["liveMapDataSP"]
+    data.speedLimit, data.speedLimitAhead, data.speedLimitAheadValid = 30., 15., True
+    for speed, distance in ((25., 80.), (18., 65.), (15., 45.)):
+      data.speedLimitAheadDistance = distance
+      resolver.update(speed, sm)
+      assert resolver.speed_limit == 15.
+    data.speedLimit, data.speedLimitAhead = 15., 30.
+    resolver.update(15., sm)
+    assert resolver.speed_limit == 15.
+
+  def test_republished_map_keeps_writer_deadline(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_only
+    resolver.frame = 1  # Keep the selected policy through the simulated updates.
+    sm = setup_sm_mock(mocker)
+    sm["liveMapDataSP"].speedLimit = 15.
+    sm["carStateSP"].speedLimit = 0.
+    wall = mocker.patch("time.time", return_value=time.time())  # noqa: TID251
+    mono = mocker.patch("time.monotonic", return_value=time.monotonic())
+    sm["liveMapDataSP"].speedLimitSourceUnixMillis = int((wall.return_value - LIMIT_MAX_MAP_DATA_AGE + 1) * 1000)
+    resolver.update(20., sm)
+    assert resolver.speed_limit == 15.
+    wall.return_value += 2.
+    mono.return_value += 2.
+    sm.logMonoTime["liveMapDataSP"] = int(mono.return_value * 1e9)
+    resolver.update(20., sm)
+    assert not resolver.speed_limit_valid
+    assert not resolver.speed_limit_last_valid
+
+  def test_missing_writer_timestamp_or_fix(self, resolver_class, mocker):
+    resolver = resolver_class()
+    sm = setup_sm_mock(mocker)
+    sm['gpsLocation'].hasFix = False
+    assert resolver._get_from_map_data(sm) is None
+    sm['gpsLocation'].hasFix = True
+    sm["liveMapDataSP"].speedLimitSourceUnixMillis = 0
+    assert resolver._get_from_map_data(sm) is None
+
   def test_invalid_map(self, resolver_class, mocker):
     resolver = resolver_class()
     sm = setup_sm_mock(mocker)
     sm.valid["liveMapDataSP"] = False
     resolver._get_from_map_data(sm)
+    assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
+
+  def test_maneuver_messages_without_metadata(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_priority
+    sm = setup_sm_mock(mocker)
+    messages = {key: sm[key] for key in ('carStateSP', 'gpsLocation', 'liveMapDataSP')}
+    messages['carStateSP'].speedLimit = 20.
+    resolver.update(20., messages)
+    assert resolver.source == SpeedLimitSource.car
     assert resolver.limit_solutions[SpeedLimitSource.map] == 0.

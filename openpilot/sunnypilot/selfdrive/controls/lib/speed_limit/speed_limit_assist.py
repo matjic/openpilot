@@ -127,6 +127,11 @@ class SpeedLimitAssist:
       events_sp.add(EventNameSP.speedLimitActive)
 
   def get_v_target_from_control(self) -> float:
+    # The PCM setpoint can be much higher than the assisted speed. Keep the existing
+    # cap during data loss, without treating the expired limit as a new solution.
+    if self.pcm_op_long and self.state == SpeedLimitAssistState.pending and not self._has_speed_limit:
+      return self.output_v_target
+
     if self._has_speed_limit:
       if self.pcm_op_long and self.is_enabled:
         return self._speed_limit_final_last
@@ -223,6 +228,9 @@ class SpeedLimitAssist:
       self.state = SpeedLimitAssistState.pending
 
   def _update_non_pcm_long_confirmed_state(self) -> bool:
+    if not self._has_speed_limit:
+      return False
+
     if self.target_set_speed_confirmed:
       return True
 
@@ -243,8 +251,15 @@ class SpeedLimitAssist:
         self.state = SpeedLimitAssistState.disabled
 
       else:
+        # A manual adjustment also overrides a retained cap on the frame data returns.
+        retaining_cap = self.state == SpeedLimitAssistState.pending or not self._has_speed_limit
+        if retaining_cap and self.output_v_target != V_CRUISE_UNSET and self.v_cruise_cluster_changed:
+          self.state = SpeedLimitAssistState.inactive
+        elif not self._has_speed_limit and self.state in ENABLED_STATES:
+          self.state = SpeedLimitAssistState.pending
+
         # ACTIVE
-        if self.state == SpeedLimitAssistState.active:
+        elif self.state == SpeedLimitAssistState.active:
           if self.v_cruise_cluster_changed:
             self.state = SpeedLimitAssistState.inactive
           elif self.speed_limit_changed and self.apply_confirm_speed_threshold:
@@ -314,8 +329,11 @@ class SpeedLimitAssist:
         self.state = SpeedLimitAssistState.disabled
 
       else:
+        if not self._has_speed_limit:
+          self.state = SpeedLimitAssistState.inactive
+
         # ACTIVE
-        if self.state == SpeedLimitAssistState.active:
+        elif self.state == SpeedLimitAssistState.active:
           if self.v_cruise_cluster_changed:
             self.state = SpeedLimitAssistState.inactive
 
@@ -385,6 +403,9 @@ class SpeedLimitAssist:
     self.v_ego = v_ego
     self.a_ego = a_ego
 
+    # Buttons are sampled before the resolver. A release on recovery predates the new prompt.
+    if not has_speed_limit or not self._has_speed_limit:
+      self._plus_hold = self._minus_hold = 0.
     self._has_speed_limit = has_speed_limit
     self._speed_limit = speed_limit
     self._speed_limit_final_last = speed_limit_final_last

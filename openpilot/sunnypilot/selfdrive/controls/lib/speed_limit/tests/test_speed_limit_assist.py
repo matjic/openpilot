@@ -18,7 +18,7 @@ from opendbc.car.toyota.values import CAR as TOYOTA
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
-from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
+from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED
@@ -227,6 +227,72 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     self.sla.update(True, False, SPEED_LIMITS['city'], 0, self.pcm_long_max_set_speed, 0, old_speed_limit, True, 0, self.events_sp)
     assert self.sla.state in ACTIVE_STATES
     assert self.sla.output_v_target == old_speed_limit
+
+  def test_pcm_limit_expires_and_recovers(self):
+    cruise = PCM_LONG_REQUIRED_MAX_SET_SPEED[False][0]
+    self.initialize_active_state(cruise)
+    self.sla.update(True, False, 15., 0., cruise, 15., 15., True, 0., self.events_sp)
+    for _ in range(10):
+      self.sla.update(True, False, 15., 0., cruise, 0., 0., False, 0., self.events_sp)
+      assert self.sla.state == SpeedLimitAssistState.pending
+      assert not self.sla.is_active
+      assert self.sla.output_v_target == 15.
+    self.sla.update(True, False, 15., 0., cruise, 16., 16., True, 0., self.events_sp)
+    assert self.sla.is_active
+    assert self.sla.output_v_target == 16.
+
+  def test_pcm_disengage_clears_retained_cap(self):
+    cruise = PCM_LONG_REQUIRED_MAX_SET_SPEED[False][0]
+    self.initialize_active_state(cruise)
+    self.sla.update(True, False, 15., 0., cruise, 15., 15., True, 0., self.events_sp)
+    self.sla.update(True, False, 15., 0., cruise, 0., 0., False, 0., self.events_sp)
+    assert self.sla.output_v_target == 15.
+    self.sla.update(False, False, 15., 0., cruise, 0., 0., False, 0., self.events_sp)
+    assert self.sla.output_v_target == V_CRUISE_UNSET
+    for _ in range(int(1. / DT_MDL)):
+      self.sla.update(True, False, 15., 0., cruise, 0., 0., False, 0., self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.pending
+    assert self.sla.output_v_target == V_CRUISE_UNSET
+
+  @parameterized.expand([0., 16.], names=["new_limit"])
+  def test_pcm_manual_override_after_expiry(self, new_limit):
+    cruise = PCM_LONG_REQUIRED_MAX_SET_SPEED[False][0]
+    self.initialize_active_state(cruise)
+    self.sla.update(True, False, 15., 0., cruise, 15., 15., True, 0., self.events_sp)
+    self.sla.update(True, False, 15., 0., cruise, 0., 0., False, 0., self.events_sp)
+    self.sla.update(True, False, 15., 0., cruise - 1., new_limit, new_limit, bool(new_limit), 0., self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+    assert self.sla.output_v_target == V_CRUISE_UNSET
+
+  @parameterized.expand([False, True], names=["release_on_recovery"])
+  def test_non_pcm_expiry_cancels_confirmation(self, release_on_recovery):
+    self.sla.pcm_op_long = False
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla.update(True, False, 15., 0., 25., 15., 15., True, 0., self.events_sp)
+    if not release_on_recovery:
+      self.sla.update_buttons(1 << ButtonType.decelCruise)
+    self.sla.update(True, False, 15., 0., 25., 0., 0., False, 0., self.events_sp)
+    assert self.sla.state == SpeedLimitAssistState.inactive
+    if release_on_recovery:
+      self.sla.update_buttons(1 << ButtonType.decelCruise)
+    for _ in range(2):
+      self.sla.update(True, False, 15., 0., 25., 15., 15., True, 0., self.events_sp)
+      assert self.sla.state == SpeedLimitAssistState.preActive
+    self.sla.update_buttons(0)
+    self.sla.update(True, False, 15., 0., 25., 15., 15., True, 0., self.events_sp)
+    assert self.sla.is_active
+
+  def test_invalid_limit_does_not_consume_button_or_change_setpoint(self):
+    helper = VCruiseHelper(self.sla.CP, self.sla.CP_SP)
+    helper.v_cruise_cluster_kph = helper.v_cruise_kph = 90.
+    plan = custom.LongitudinalPlanSP()
+    plan.speedLimit.assist.state = SpeedLimitAssistState.preActive
+    helper.update_speed_limit_assist(False, plan)
+    assert not helper.update_speed_limit_assist_pre_active_confirmed(ButtonType.decelCruise)
+    plan.speedLimit.assist.state = SpeedLimitAssistState.active
+    helper.update_speed_limit_assist(False, plan)
+    helper.update_speed_limit_assist_v_cruise_non_pcm()
+    assert helper.v_cruise_kph == 90.
 
   def test_distance_based_adapting(self):
     self.sla.state = SpeedLimitAssistState.adapting

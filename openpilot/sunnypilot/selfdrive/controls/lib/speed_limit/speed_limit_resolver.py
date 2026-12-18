@@ -73,6 +73,7 @@ class SpeedLimitResolver:
     self.speed_limit_final = 0.
     self.speed_limit_final_last = 0.
     self.speed_limit_offset = 0.
+    self._approaching_limits: tuple[float, float] | None = None
     self._map_limit_expiry = None
 
   def update_speed_limit_states(self) -> None:
@@ -125,21 +126,33 @@ class SpeedLimitResolver:
     return self._process_map_data(sm)
 
   def _process_map_data(self, sm: messaging.SubMaster) -> float | None:
+    # Maneuver simulations supply messages without SubMaster metadata. Never assume freshness.
+    if not getattr(sm, 'valid', {}).get('liveMapDataSP', False):
+      return None
+
+    if not sm.valid.get(self._gps_location_service, False):
+      return None
     gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
     # GPS timestamps use Unix time. Map distances are relative to publication on the monotonic clock.
-    gps_fix_age = time.time() - gps_data.unixTimestampMillis * 1e-3  # noqa: TID251
+    wall_time = time.time()  # noqa: TID251
+    gps_fix_age = wall_time - gps_data.unixTimestampMillis * 1e-3
+    source_age = wall_time - map_data.speedLimitSourceUnixMillis * 1e-3
+    if not gps_data.hasFix or not 0. <= source_age < LIMIT_MAX_MAP_DATA_AGE:
+      return None
     now = time.monotonic()
     map_age = now - sm.logMonoTime['liveMapDataSP'] * 1e-9
-    if not sm.valid['liveMapDataSP'] or not 0. <= map_age <= LIMIT_MAX_MAP_DATA_AGE or not -1. <= gps_fix_age <= LIMIT_MAX_MAP_DATA_AGE:
+    if not 0. <= map_age <= LIMIT_MAX_MAP_DATA_AGE or not -1. <= gps_fix_age <= LIMIT_MAX_MAP_DATA_AGE:
       return None
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
 
+    if self._map_limit_expiry is None or now >= self._map_limit_expiry:
+      self._approaching_limits = None
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, map_age)
-    return now + LIMIT_MAX_MAP_DATA_AGE - max(map_age, gps_fix_age)
+    return now + LIMIT_MAX_MAP_DATA_AGE - max(map_age, gps_fix_age, source_age)
 
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float, map_age: float) -> None:
     map_data = sm['liveMapDataSP']
@@ -149,11 +162,17 @@ class SpeedLimitResolver:
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    if 0. < next_speed_limit < self.v_ego:
+    # Only anticipate a reduction. A higher limit applies once it becomes current.
+    # Once slowing for that reduction, a shrinking braking distance must
+    # not restore the higher target before reaching the sign.
+    approaching = self._approaching_limits == (speed_limit, next_speed_limit)
+    self._approaching_limits = None
+    if 0. < next_speed_limit < speed_limit and (approaching or next_speed_limit < self.v_ego):
       adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
       adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
 
-      if distance_to_speed_limit_ahead <= adapt_distance:
+      if approaching or distance_to_speed_limit_ahead <= adapt_distance:
+        self._approaching_limits = (speed_limit, next_speed_limit)
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
         self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
 

@@ -6,6 +6,12 @@ See the LICENSE.md file in the root directory for more details.
 """
 import json
 import platform
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
@@ -64,3 +70,43 @@ class TestOsmMapData(OpenpilotTestCase):
     position = self.read_position()
     self.assertAlmostEqual(position['latitude'], self.LATITUDE, delta=1e-6)
     self.assertAlmostEqual(position['longitude'], self.LONGITUDE, delta=1e-6)
+
+
+class TestMapWriterTimestamp(unittest.TestCase):
+  def test_independent_updates(self):
+    data = OsmMapData.__new__(OsmMapData)
+    data.mem_params = MagicMock()
+    with tempfile.TemporaryDirectory() as tmp:
+      data.mem_params.get_param_path.side_effect = lambda key: Path(tmp) / key
+      current, upcoming = Path(tmp) / "MapSpeedLimit", Path(tmp) / "NextMapSpeedLimit"
+      self.assertEqual(data.get_speed_limit_timestamp(), 0)
+      now = time.time_ns()
+      current.touch()
+      upcoming.touch()
+      os.utime(current, ns=(now, now - 2_000_000_000))
+      os.utime(upcoming, ns=(now, now))
+      self.assertEqual(data.get_speed_limit_timestamp(), 0)
+      os.utime(current, ns=(now, now - 50_000_000))
+      self.assertEqual(data.get_speed_limit_timestamp(), (now - 50_000_000) // 1_000_000)
+      os.utime(upcoming, ns=(now, now - 100_000_000))
+      self.assertEqual(data.get_speed_limit_timestamp(), 0)
+      os.utime(upcoming, ns=(now, now + 100_000_000))
+      with patch("time.time_ns", return_value=now):
+        self.assertEqual(data.get_speed_limit_timestamp(), 0)
+
+  def test_replacement_during_publish(self):
+    from openpilot.cereal import log
+    data = OsmMapData.__new__(OsmMapData)
+    data.sm = MagicMock()
+    data.sm.alive = {"gpsLocationSP": True}
+    data.sm["gpsLocationSP"].gpsOK = True
+    data.localizer_valid = True
+    data.pm = MagicMock()
+    data.mem_params = MagicMock()
+    data.mem_params.get.side_effect = {"MapSpeedLimit": 15., "NextMapSpeedLimit": {}, "RoadName": "Road"}.__getitem__
+    data.last_position = None
+    event = log.Event.new_message()
+    event.init("liveMapDataSP")
+    with patch.object(messaging, "new_message", return_value=event), patch.object(data, "get_speed_limit_timestamp", side_effect=[100, 200]):
+      data.publish()
+    self.assertEqual(event.liveMapDataSP.speedLimitSourceUnixMillis, 0)
