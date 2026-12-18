@@ -120,27 +120,26 @@ class SpeedLimitResolver:
     self.limit_solutions[SpeedLimitSource.car] = sm['carStateSP'].speedLimit
     self.distance_solutions[SpeedLimitSource.car] = 0.
 
-  def _get_from_map_data(self, sm: messaging.SubMaster) -> None:
+  def _get_from_map_data(self, sm: messaging.SubMaster) -> float | None:
     self._reset_limit_sources(SpeedLimitSource.map)
-    self._process_map_data(sm)
+    return self._process_map_data(sm)
 
-  def _process_map_data(self, sm: messaging.SubMaster) -> None:
+  def _process_map_data(self, sm: messaging.SubMaster) -> float | None:
     gps_data = sm[self._gps_location_service]
     map_data = sm['liveMapDataSP']
 
     # GPS timestamps use Unix time. Map distances are relative to publication on the monotonic clock.
-    gps_fix_age = time.time() - gps_data.unixTimestampMillis * 1e-3
+    gps_fix_age = time.time() - gps_data.unixTimestampMillis * 1e-3  # noqa: TID251
     now = time.monotonic()
     map_age = now - sm.logMonoTime['liveMapDataSP'] * 1e-9
     if not sm.valid['liveMapDataSP'] or not 0. <= map_age <= LIMIT_MAX_MAP_DATA_AGE or not -1. <= gps_fix_age <= LIMIT_MAX_MAP_DATA_AGE:
-      return
+      return None
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
 
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, map_age)
-    if self.limit_solutions[SpeedLimitSource.map] > 0.:
-      self._map_limit_expiry = now + LIMIT_MAX_MAP_DATA_AGE - max(map_age, gps_fix_age)
+    return now + LIMIT_MAX_MAP_DATA_AGE - max(map_age, gps_fix_age)
 
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float, map_age: float) -> None:
     map_data = sm['liveMapDataSP']
@@ -177,9 +176,13 @@ class SpeedLimitResolver:
   def _resolve_limit_sources(self, sm: messaging.SubMaster) -> tuple[float, float, custom.LongitudinalPlanSP.SpeedLimit.Source]:
     """Get limit solutions from each data source"""
     self._get_from_car_state(sm)
-    self._get_from_map_data(sm)
+    map_limit_expiry = self._get_from_map_data(sm)
 
     source = self._get_source_solution_according_to_policy()
+    if source == SpeedLimitSource.map:
+      self._map_limit_expiry = map_limit_expiry
+    elif source == SpeedLimitSource.car:
+      self._map_limit_expiry = None
     speed_limit = self.limit_solutions[source] if source else 0.
     distance = self.distance_solutions[source] if source else 0.
 
@@ -190,8 +193,6 @@ class SpeedLimitResolver:
     self.update_params()
 
     self.speed_limit, self.distance, self.source = self._resolve_limit_sources(sm)
-    if self.source == SpeedLimitSource.car:
-      self._map_limit_expiry = None
     self.speed_limit_offset = self._get_speed_limit_offset()
 
     self.update_speed_limit_states()

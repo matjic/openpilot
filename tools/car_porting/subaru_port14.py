@@ -42,8 +42,9 @@ def windows(frames):
   for k in result:
     t, x = decode(frames[k])
     targets = edges[:, None] + np.arange(-200, 101, 20)
-    i = t.searchsorted(targets).clip(0, len(t) - 1)
-    result[k] += (x[i], (t[i] - targets <= 60) & (t[i] <= edges[:, None] + 100))
+    indices = t.searchsorted(targets)
+    i = indices.clip(max=len(t) - 1)
+    result[k] += (x[i], (indices < len(t)) & (t[i] - targets <= 60) & (t[i] <= edges[:, None] + 100))
   return result
 
 

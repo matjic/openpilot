@@ -3,7 +3,6 @@ from opendbc.car.structs import car
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
-from opendbc.car.subaru.values import CAR as SUBARU
 from opendbc.car.toyota.values import ToyotaFlags
 
 from openpilot.selfdrive.selfdrived.events import Events
@@ -74,13 +73,6 @@ class CarEvents:
           if CS.vEgo < 0.001:
             # while in standstill, send a user alert
             events.add(EventName.manualRestart)
-
-    elif self.CP.carFingerprint == SUBARU.SUBARU_OUTBACK:
-      # EyeSight owns cruise. Use the planner's existing resume request only as a driver prompt.
-      if (not self.CP.openpilotLongitudinalControl and CC.enabled and CC.cruiseControl.resume and not CC.cruiseControl.cancel and
-          CS.canValid and CS.standstill and CS.cruiseState.enabled and CS.cruiseState.standstill and not CS.cruiseState.nonAdaptive and
-          not (CS.brakePressed or CS.gasPressed or CS.parkingBrake or CS.accFaulted or CS.doorOpen or CS.stockAeb or CS.stockFcw)):
-        events.add(EventName.resumeRequired)
 
     elif self.CP.brand == 'gm':
       # Enabling at a standstill with brake is allowed

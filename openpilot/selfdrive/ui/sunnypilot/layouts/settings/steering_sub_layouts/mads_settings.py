@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 from collections.abc import Callable
 import raylib_nb as rl
 
+from opendbc.car.subaru.values import CAR as SUBARU, SubaruFlags
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
@@ -130,8 +131,14 @@ class MadsSettingsLayout(Widget):
       self._steering_mode.action_item.set_selected_button(MadsSteeringModeOnBrake.DISENGAGE)
       self._steering_mode.action_item.set_enabled_buttons({MadsSteeringModeOnBrake.DISENGAGE})
     else:
-      self._main_cruise_toggle.action_item.set_enabled(True)
-      self._main_cruise_toggle.set_description(MADS_MAIN_CRUISE_BASE_DESC)
+      cp = ui_state.CP
+      directional = cp is not None and cp.carFingerprint == SUBARU.SUBARU_OUTBACK and bool(cp.flags & SubaruFlags.HAS_CRUISE_BUTTONS)
+      self._main_cruise_toggle.action_item.set_enabled(not directional)
+      if directional:
+        self._main_cruise_toggle.action_item.set_state(False)
+        self._main_cruise_toggle.set_description(tr("Cruise Main alone cannot enable lane centering on this Outback."))
+      else:
+        self._main_cruise_toggle.set_description(MADS_MAIN_CRUISE_BASE_DESC)
 
       self._unified_engagement_toggle.action_item.set_enabled(True)
       self._unified_engagement_toggle.set_description(MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC)

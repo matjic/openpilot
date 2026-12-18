@@ -42,6 +42,7 @@ sections:
   - key: SubaruStopAndGoManualParkingBrake
     widget: toggle
     title: Use Manual Parking Brake Mode
+    description: If you previously used Manual Parking Brake Mode by itself, turn on Stop and Go (Beta) while offroad to resume using it.
     enablement:
     - $ref: '#/macros/offroad'
     - type: capability

@@ -42,7 +42,7 @@
                   "key": "MadsMainCruiseAllowed",
                   "widget": "toggle",
                   "title": "Toggle with Main Cruise",
-                  "description": "Note: For vehicles without LFA/LKAS button, disabling this will prevent lateral control engagement.",
+                  "description": "Cruise Main alone cannot enable lane centering on Outbacks with detected cruise buttons. For vehicles without an LFA/LKAS button, disabling this can prevent lateral engagement.",
                   "enablement": [
                     {
                       "type": "offroad_only"
@@ -2231,6 +2231,7 @@
           "key": "SubaruStopAndGoManualParkingBrake",
           "widget": "toggle",
           "title": "Use Manual Parking Brake Mode",
+          "description": "If you previously used Manual Parking Brake Mode by itself, turn on Stop and Go (Beta) while offroad to resume using it.",
           "enablement": [
             {
               "type": "offroad_only"

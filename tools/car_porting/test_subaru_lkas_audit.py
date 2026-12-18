@@ -31,7 +31,7 @@ class TestLkasPolicy(unittest.TestCase):
     self.decoder.update_mads(cs, {Bus.cam: cam, Bus.alt: alt})
     return self.actions(cs, enabled, toggle)
 
-  def actions(self, cs, enabled, toggle, pcm_enable=False):
+  def actions(self, cs, enabled, toggle, pcm_enable=False, brake_mode=0):
     acc = cs.cruiseState.enabled
     policy = ModularAssistiveDrivingSystem.__new__(ModularAssistiveDrivingSystem)
     policy.CP = self.cp
@@ -39,24 +39,56 @@ class TestLkasPolicy(unittest.TestCase):
     policy.enabled = enabled
     policy.main_enabled_toggle = toggle
     policy.no_main_cruise = policy.allow_always = False
-    policy.lateral_mismatch_counter = policy.steering_mode_on_brake = 0
+    policy.lateral_mismatch_counter = 0
+    policy.steering_mode_on_brake = brake_mode
     policy.state_machine = SimpleNamespace(state=None)
     actions = []
     self.removed = []
     policy.unified_engagement_mode = True
     policy.events = SimpleNamespace(has=lambda e: pcm_enable and e == EventName.pcmEnable, remove=self.removed.append)
-    policy.events_sp = SimpleNamespace(add=actions.append, contains_in_list=lambda _: False)
+    policy.events_sp = SimpleNamespace(add=actions.append, contains_in_list=lambda _: False, contains=actions.__contains__)
     policy.update_events(cs)
     self.previous = cs
     return actions
 
   def test_main_then_ready(self):
     self.assertEqual(self.events(0, False, main=False), [])
-    self.assertEqual(self.events(0, False), [EventNameSP.lkasEnable])
-    self.assertEqual(self.events(1, True), [])
+    self.assertEqual(self.events(0, False), [])
+    self.assertEqual(self.events(0, False), [])
+    self.assertEqual(self.events(1, False), [EventNameSP.lkasEnable])
     self.assertEqual(self.events(0, True), [EventNameSP.lkasDisable])
     self.assertEqual(self.events(0, False), [])
     self.assertEqual(self.events(1, False), [EventNameSP.lkasEnable])
+
+  def test_brake_and_off_require_a_new_engagement(self):
+    from openpilot.selfdrive.selfdrived.events import Events
+    from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+    from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+    from openpilot.sunnypilot.mads.state import StateMachine, State
+
+    policy = ModularAssistiveDrivingSystem.__new__(ModularAssistiveDrivingSystem)
+    policy.CP = self.cp
+    policy.events, policy.events_sp = Events(), EventsSP()
+    policy.selfdrive = SimpleNamespace(CS_prev=self.previous, enabled=False, enabled_prev=False,
+                                       events=policy.events, events_sp=policy.events_sp, state_machine=SimpleNamespace(current_alert_types=[]))
+    policy.enabled = policy.main_enabled_toggle = True
+    policy.no_main_cruise = policy.allow_always = False
+    policy.lateral_mismatch_counter = 0
+    policy.steering_mode_on_brake = MadsSteeringModeOnBrake.PAUSE
+    policy.state_machine = StateMachine(policy)
+    policy.state_machine.state = State.enabled
+    self.previous.cruiseState.available = True
+    for brake in (True, False):
+      policy.events_sp.clear()
+      cs = structs.CarState(canValid=True, brakePressed=brake)
+      cs.cruiseState.available = True
+      if brake:
+        cs.buttonEvents = [structs.CarState.ButtonEvent(type="lkas", pressed=False)]
+      policy.update_events(cs)
+      policy.enabled, policy.active = policy.state_machine.update()
+      self.assertFalse(policy.enabled)
+      self.assertFalse(policy.active)
+      policy.selfdrive.CS_prev = cs
 
   def test_main_off_setting_and_delayed_restore(self):
     self.events(0, False, main=False)
@@ -83,6 +115,18 @@ class TestLkasPolicy(unittest.TestCase):
     self.assertEqual(self.actions(cs, False, True), [])
     self.assertEqual(self.actions(cs, False, True, pcm_enable=True), [])
     self.assertIn(EventName.pcmEnable, self.removed)
+
+  def test_ready_during_brake_does_not_queue_enable(self):
+    from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+
+    self.previous.cruiseState.available = True
+    for mode in (MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.DISENGAGE):
+      cs = structs.CarState(canValid=True, brakePressed=True, buttonEvents=[structs.CarState.ButtonEvent(type="lkas", pressed=True)])
+      cs.cruiseState.available = True
+      self.assertEqual(self.actions(cs, False, True, brake_mode=mode), [])
+      cs = structs.CarState(canValid=True)
+      cs.cruiseState.available = True
+      self.assertEqual(self.actions(cs, False, True, brake_mode=mode), [])
 
   def test_invalid_main_rise(self):
     self.assertEqual(self.events(0, False, valid=False), [])
@@ -111,6 +155,7 @@ class TestLkasPolicy(unittest.TestCase):
       previous = structs.CarState()
       last_rise = None
       presses = releases = restores = 0
+      enabled = False
       for _, path in segments(root.glob(f"0000000{i}--*")):
         with zstandard.ZstdDecompressor().stream_reader(path.read_bytes()) as stream:
           data = stream.read()
@@ -125,20 +170,23 @@ class TestLkasPolicy(unittest.TestCase):
           if before == 0 and ci.CS.lkas_button == 1 and last_rise is not None and 0 <= event.logMonoTime - last_rise <= 150_000_000:
             restores += 1
             self.assertEqual(edges, [])
-            for toggle in (False, True):
-              self.previous = previous
-              actions = self.actions(cs, toggle, toggle)
-              self.assertNotIn(EventNameSP.lkasDisable, actions)
-              if not toggle:
-                self.assertNotIn(EventNameSP.lkasEnable, actions)
           if edges:
             self.assertTrue(cs.canValid)
             presses += edges.count(True)
             releases += edges.count(False)
-            if cs.cruiseState.available and previous.cruiseState.available:
-              self.previous = previous
-              disable = EventNameSP.manualSteeringRequired if cs.cruiseState.enabled else EventNameSP.lkasDisable
-              self.assertEqual(self.actions(cs, not edges[0], False), [EventNameSP.lkasEnable if edges[0] else disable])
+          if edges or previous.cruiseState.available != cs.cruiseState.available:
+            self.previous = previous
+            actions = self.actions(cs, enabled, True)
+            if EventNameSP.lkasEnable in actions:
+              self.assertFalse(enabled)
+              self.assertEqual(edges, [True])
+              enabled = True
+            if EventNameSP.lkasDisable in actions or EventNameSP.manualSteeringRequired in actions:
+              enabled = False
+            if edges == [False] or not cs.cruiseState.available:
+              self.assertFalse(enabled)
+            elif edges == [True] and previous.cruiseState.available:
+              self.assertTrue(enabled)
           previous = cs
       self.assertEqual((presses, releases, restores), expected)
 

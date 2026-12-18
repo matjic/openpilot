@@ -149,6 +149,7 @@ class Shadow:
       transitions.append("manual")
     for key in transitions:
       self.guard[key] = now
+    reasons.extend(k for k, t in self.guard.items() if now - t < GUARD_MS * MS)
     # Repeated publication of the same rounded goal cannot establish new intent.
     if transitions:
       self.blocked_goal = (goal, units) if fresh_goal else (None, None)
@@ -160,7 +161,6 @@ class Shadow:
         self.blocked_goal = None
       else:
         reasons.append("unchanged_goal")
-    reasons.extend(k for k, t in self.guard.items() if now - t < GUARD_MS * MS)
 
   @staticmethod
   def feedback(cs, cc, status, dash, cluster, units, floor, reasons):

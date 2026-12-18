@@ -166,7 +166,8 @@ class ModularAssistiveDrivingSystem:
         self.events.remove(EventName.pcmEnable)
         self.events.remove(EventName.buttonEnable)
     else:
-      if self.main_enabled_toggle and not lkas_off and (not directional_lkas or CS.canValid):
+      # Main can restore the Outback display without a Lane Centering press.
+      if self.main_enabled_toggle and not directional_lkas:
         if CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available:
           self.events_sp.add(EventNameSP.lkasEnable)
 
@@ -176,9 +177,9 @@ class ModularAssistiveDrivingSystem:
           self.events_sp.add(EventNameSP.manualLongitudinalRequired)
       if be.type == ButtonType.lkas and (CS.cruiseState.available or self.allow_always):
         if directional_lkas:
-          # Outback reports the direction of a display change. A restored Ready
-          # must never undo an existing Main engagement.
-          if be.pressed == self.enabled or (be.pressed and (lkas_off or not CS.canValid or not self.selfdrive.CS_prev.cruiseState.available)):
+          # A restored Ready must never toggle an existing engagement off.
+          brake_blocks = CS.brakePressed and self.steering_mode_on_brake in (MadsSteeringModeOnBrake.PAUSE, MadsSteeringModeOnBrake.DISENGAGE)
+          if be.pressed == self.enabled or (be.pressed and (lkas_off or brake_blocks or not CS.canValid or not self.selfdrive.CS_prev.cruiseState.available)):
             continue
         elif not be.pressed:
           continue

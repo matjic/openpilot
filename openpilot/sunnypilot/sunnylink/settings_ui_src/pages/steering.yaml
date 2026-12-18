@@ -29,7 +29,7 @@ sections:
     - key: MadsMainCruiseAllowed
       widget: toggle
       title: Toggle with Main Cruise
-      description: 'Note: For vehicles without LFA/LKAS button, disabling this will prevent lateral control engagement.'
+      description: 'Cruise Main alone cannot enable lane centering on Outbacks with detected cruise buttons. For vehicles without an LFA/LKAS button, disabling this can prevent lateral engagement.'
       enablement:
       - $ref: '#/macros/offroad'
       - $ref: '#/macros/mads_full_platforms'

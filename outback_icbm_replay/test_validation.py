@@ -35,6 +35,15 @@ class TestValidation(unittest.TestCase):
         self.assertNotIn("sequence_match", result)
         self.assertNotIn("experiments", result)
 
+  def test_invalid_ecm_feedback_excludes_dashboard_timing(self):
+    window = {"manual_suppressed": True, "category": "active", "speed": 10, "stopped": False, "valid": True,
+              "conventional": False, "gas": False, "brake": False, "before": {"ES_DashStatus": 35, "Cruise_Status": 35},
+              "button": "Set", "duration_ms": 100, "hold_exit": False, "engagement": False,
+              "observed": {"ES_DashStatus": [(90, 30)], "Cruise_Status": [(130, 0)]}}
+    row = compare(window)
+    self.assertEqual(row["excluded"], ["invalid_feedback"])
+    self.assertEqual(summarize([row])["timing"]["ES_DashStatus"], {"changes": 0, "mae_ms": None})
+
   @unittest.skipUnless(os.getenv("OUTBACK_OBMON"), "Set OUTBACK_OBMON to the December 16 captures")
   def test_december_windows(self):
     rows = [compare(w) for w in windows(Path(os.environ["OUTBACK_OBMON"]))]

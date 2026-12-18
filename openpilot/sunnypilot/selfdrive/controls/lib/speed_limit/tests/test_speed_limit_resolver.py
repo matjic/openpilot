@@ -46,7 +46,7 @@ def setup_sm_mock(mocker):
     'speedLimitAheadDistance': 0.,
   }, mocker)
   gps_data = create_mock({
-    'unixTimestampMillis': time.time() * 1e3,
+    'unixTimestampMillis': time.time() * 1e3,  # noqa: TID251
   }, mocker)
   sm_mock = mocker.MagicMock()
   sm_mock.logMonoTime = {"liveMapDataSP": time.monotonic_ns()}
@@ -144,7 +144,7 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     resolver = resolver_class()
     resolver.policy = policy
     sm_mock = setup_sm_mock(mocker)
-    sm_mock['gpsLocation'].unixTimestampMillis = (time.time() - 2 * LIMIT_MAX_MAP_DATA_AGE) * 1e3
+    sm_mock['gpsLocation'].unixTimestampMillis = (time.time() - 2 * LIMIT_MAX_MAP_DATA_AGE) * 1e3  # noqa: TID251
     resolver._get_from_map_data(sm_mock)
     assert resolver.limit_solutions[SpeedLimitSource.map] == 0.
     assert resolver.distance_solutions[SpeedLimitSource.map] == 0.
@@ -168,6 +168,27 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     resolver.update(20., sm)
     assert not resolver.speed_limit_valid
     assert not resolver.speed_limit_last_valid
+
+  def test_excluded_map_expiry_preserves_last_car_limit(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.car_state_only
+    sm = setup_sm_mock(mocker)
+    sm["carStateSP"].speedLimit = 20.
+    sm["liveMapDataSP"].speedLimit = 15.
+    clock = mocker.patch("time.monotonic", return_value=time.monotonic())
+    resolver.update(20., sm)
+    assert resolver.source == SpeedLimitSource.car
+    last_final = resolver.speed_limit_final_last
+
+    sm["carStateSP"].speedLimit = 0.
+    resolver.update(20., sm)
+    assert resolver.limit_solutions[SpeedLimitSource.map] == 15.
+    assert not resolver.speed_limit_valid
+
+    clock.return_value += 2 * LIMIT_MAX_MAP_DATA_AGE
+    resolver.update(20., sm)
+    assert resolver.speed_limit_last == 20.
+    assert resolver.speed_limit_final_last == last_final
 
   def test_invalid_map(self, resolver_class, mocker):
     resolver = resolver_class()

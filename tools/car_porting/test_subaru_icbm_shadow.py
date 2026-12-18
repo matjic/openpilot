@@ -129,6 +129,21 @@ class TestShadow(unittest.TestCase):
     self.plan.vTarget = 40 * CV.MPH_TO_MS
     self.assertEqual(self.tick()["decision"], "increase")
 
+  def test_goal_change_during_manual_guard_cannot_clear_latch(self):
+    self.tick(60)
+    self.cs.buttonEvents = [car.CarState.ButtonEvent(type="setCruise", pressed=v) for v in (True, False)]
+    self.tick()
+    self.cs.buttonEvents = []
+    self.plan.vTarget = 40 * CV.MPH_TO_MS
+    self.assertIn("manual", self.tick()["reasons"])
+    self.plan.vTarget = 35 * CV.MPH_TO_MS
+    row = self.tick(55)
+    self.assertNotIn("manual", row["reasons"])
+    self.assertIn("unchanged_goal", row["reasons"])
+    self.assertEqual(row["decision"], "suppress")
+    self.plan.vTarget = 40 * CV.MPH_TO_MS
+    self.assertEqual(self.tick()["decision"], "increase")
+
   def test_future_sample_is_not_fresh(self):
     self.tick(60)
     self.shadow.receive(self.now + 20 * MS, PLAN, self.plan.as_reader())

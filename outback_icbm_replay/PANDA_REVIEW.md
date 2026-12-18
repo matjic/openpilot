@@ -14,6 +14,8 @@ The [submodule definitions](../.gitmodules) select the sunnypilot forks. [SConst
 - The [Subaru adapter](../opendbc_repo/opendbc/car/subaru/carcontroller.py#L29) accepts the shared extension object but never consumes an ICBM request. The [cancel helper](../opendbc_repo/opendbc/car/subaru/subarucan.py#L63) clears both adjustment fields. The Gen 2 Outback does not use the separate stop-and-go extension.
 - The driver resume prompt and input decoding are separate from transmitting a request. Other supported makes have explicit controller integration. Fourteen Outback, HUD and stop-and-go tests passed offline.
 
+The Outback resume prompt is now suppressed because the vehicle-state parser has no verified parking-brake status. The EyeSight `Cruise_EPB` signal still needs validation against manual parking-brake application and release with cruise off.
+
 ## Version boundary
 
 Sunnypilot commit `eb0ba04e3` pins opendbc `7e5558e`, which explicitly enforces standalone cancel. The older obtest recording checkout at `7448a370e` already required cancel for the stock path but lacked the newer explicit exclusion check. That distinction does not establish an adjustment feature or factory acceptance.

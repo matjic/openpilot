@@ -124,6 +124,9 @@ def compare(window):
     window["speed"] = None
   if window["category"] != "active" or set(reasons) - {"standstill", "gas", "brake"}:
     return result
+  if any(not isinstance(value, int) or value < 20 for updates in window["observed"].values() for _, value in updates):
+    reasons.append("invalid_feedback")
+    return result
   predicted = predict(window)
   result["predicted"] = predicted
   errors = {}
@@ -134,10 +137,6 @@ def compare(window):
   result["timing_error_ms"] = errors
   if reasons:
     return result
-  if any(not isinstance(value, int) or value < 20 for updates in window["observed"].values() for _, value in updates):
-    reasons.append("invalid_feedback")
-    return result
-
   start = window["before"]["ES_DashStatus"]
   observed = window["observed"]["ES_DashStatus"]
   endpoint = observed[-1][1] if observed else start

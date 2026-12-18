@@ -51,7 +51,9 @@ class StateMachine:
     if self.state != State.disabled:
       # user and immediate disable always have priority in a non-disabled state
       if self.check_contains(ET.USER_DISABLE):
-        if self._events_sp.has(EventNameSP.silentLkasDisable):
+        # An explicit steering disable must survive release of the brake.
+        explicit_off = self._events_sp.has(EventNameSP.lkasDisable) or self._events_sp.has(EventNameSP.manualSteeringRequired)
+        if self._events_sp.has(EventNameSP.silentLkasDisable) and not explicit_off:
           self.state = State.paused
         else:
           self.state = State.disabled

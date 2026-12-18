@@ -146,6 +146,19 @@ jobs:
       env:
         RAYLIB_BACKEND: headless
       run: tools/op.sh test
+    - name: Run Outback replay and diagnostic regressions
+      timeout-minutes: 5
+      run: |
+        # The normalized replay fixture is tracked. Raw captures are optional for local runs.
+        env -u OUTBACK_OBMON tools/op.sh test \
+          outback_icbm_replay tools/car_porting/test_subaru_*.py \
+          opendbc.car.subaru.tests.test_outback \
+          opendbc.car.subaru.tests.test_subaru_icbm \
+          opendbc.car.subaru.tests.test_subaru_hud \
+          opendbc.car.subaru.tests.test_subaru_sng \
+          opendbc.car.subaru.tests.test_subaru_mads \
+          opendbc.car.subaru.tests.test_subaru
+        python -m unittest opendbc.safety.tests.test_subaru
 
   process_replay:
     name: process replay

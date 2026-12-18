@@ -44,7 +44,8 @@ class SubaruSettings(BrandSettings):
     descriptions = [
       tr("Experimental feature to enable auto-resume during stop-and-go for certain supported Subaru platforms."),
       tr("Experimental feature to enable stop and go for Subaru Global models with manual handbrake. " +
-         "Models with electric parking brake should keep this disabled. Thanks to martinl for this implementation!")
+         "Models with electric parking brake should keep this disabled. Thanks to martinl for this implementation!") + " " +
+      tr("If you previously used Manual Parking Brake Mode by itself, turn on Stop and Go (Beta) while offroad to resume using it.")
     ]
 
     enabled = self.stop_and_go_toggle.action_item.get_state()

@@ -1,3 +1,8 @@
+Unreleased
+========================
+* On Outbacks with a detected cruise-button message, Cruise Main alone no longer enables steering. Use Lane Centering or unified cruise engagement. The sunnypilot resume prompt is disabled pending verification of parking-brake status.
+* Subaru Manual Parking Brake Mode now requires Stop and Go (Beta). If you previously enabled only Manual Parking Brake Mode, open Vehicle > Subaru Settings while offroad and turn on Stop and Go (Beta) to resume using it.
+
 sunnypilot Version 2026.002.000 (2026-06-28)
 ========================
 * What's Changed (sunnypilot/sunnypilot)
