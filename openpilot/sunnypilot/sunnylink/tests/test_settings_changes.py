@@ -112,10 +112,10 @@ def schema():
 
 
 class TestMadsBrandGates(OpenpilotTestCase):
-  def test_directional_outback_gates_only_cruise_engagement(self, schema):
+  def test_directional_outback_gates_only_main(self, schema):
     gate = {"type": "capability", "field": "subaru_directional_lkas", "equals": False}
-    for key in ("MadsMainCruiseAllowed", "MadsUnifiedEngagementMode"):
-      assert gate in _find_item(schema, key)["enablement"]
+    assert gate in _find_item(schema, "MadsMainCruiseAllowed")["enablement"]
+    assert gate not in _find_item(schema, "MadsUnifiedEngagementMode")["enablement"]
     assert "subaru_directional_lkas" not in json.dumps(_find_item(schema, "MadsSteeringMode"))
 
   def test_mads_main_cruise_has_brand_gate(self, schema):

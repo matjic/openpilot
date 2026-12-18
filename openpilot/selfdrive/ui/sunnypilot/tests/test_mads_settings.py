@@ -14,7 +14,7 @@ from openpilot.system.ui.widgets.list_view import ToggleAction
 
 
 class TestMadsSettings(OpenpilotTestCase):
-  def test_outback_disables_cruise_engagement_without_overwriting_preferences(self):
+  def test_outback_disables_main_only_without_overwriting_preferences(self):
     cp = SimpleNamespace(brand="subaru", carFingerprint=CAR.SUBARU_OUTBACK, flags=SubaruFlags.HAS_CRUISE_BUTTONS)
     layout = Mock()
     layout._mads_limited_settings.return_value = False
@@ -24,12 +24,12 @@ class TestMadsSettings(OpenpilotTestCase):
       state.CP = cp
       state.params.get_bool.side_effect = {"MadsMainCruiseAllowed": True, "MadsUnifiedEngagementMode": False}.__getitem__
       mads_settings.MadsSettingsLayout._update_toggles(layout)
-      assert not main.enabled and not unified.enabled
-      assert not main.get_state() and not unified.get_state()
+      assert not main.enabled and unified.enabled
+      assert not main.get_state() and unified.get_state()
       assert not state.params.mock_calls
       assert layout._steering_mode.action_item.set_enabled_buttons.call_args.args == (None,)
 
       cp.flags = 0
       mads_settings.MadsSettingsLayout._update_toggles(layout)
       assert main.enabled and unified.enabled
-      assert main.get_state() and not unified.get_state()
+      assert main.get_state() and unified.get_state()

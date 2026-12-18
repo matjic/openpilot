@@ -225,7 +225,7 @@ class TestDirectionalPermission(unittest.TestCase):
     cp = CarInterface.get_params(CAR.SUBARU_OUTBACK, fp, [], False, False, False)
     cp.alternativeExperience = ALTERNATIVE_EXPERIENCE.ENABLE_MADS
     self.ps = SimpleNamespace(safetyModel=cp.safetyConfigs[0].safetyModel, safetyParam=cp.safetyConfigs[0].safetyParam,
-                              alternativeExperience=cp.alternativeExperience, safetyRxChecksInvalid=False, controlsAllowedLateral=True)
+                              alternativeExperience=cp.alternativeExperience, safetyRxChecksInvalid=False, controlsAllowed=True, controlsAllowedLateral=True)
     self.now = 1_000_000_000
     self.sm = MagicMock()
     self.sm.__getitem__.return_value = [self.ps]
@@ -238,16 +238,17 @@ class TestDirectionalPermission(unittest.TestCase):
     p = self.policy = ModularAssistiveDrivingSystem.__new__(ModularAssistiveDrivingSystem)
     p.CP = cp
     p.events, p.events_sp = Events(), EventsSP()
-    p.selfdrive = SimpleNamespace(CS_prev=structs.CarState(), enabled=True, enabled_prev=False, initialized=True, sm=self.sm,
+    p.selfdrive = SimpleNamespace(CS_prev=structs.CarState(), enabled=True, active=True, enabled_prev=False, initialized=True, sm=self.sm,
                                   events=p.events, events_sp=p.events_sp, state_machine=SimpleNamespace(current_alert_types=[]))
     p.selfdrive.CS_prev.cruiseState.available = True
     p.enabled_toggle = p.main_enabled_toggle = p.unified_engagement_mode = True
     p.enabled = p.active = p.no_main_cruise = p.allow_always = False
     p.steering_mode_on_brake = p.lateral_mismatch_counter = 0
     p._request_ns = None
+    p._pending_unified = False
     p.state_machine = StateMachine(p)
 
-  def tick(self, edge=None, *, elapsed=10, report=False, brake=False, pcm=False, fresh=True):
+  def tick(self, edge=None, *, elapsed=10, report=False, brake=False, pcm=False, fresh=True, acc=True):
     p = self.policy
     self.now += elapsed * 1_000_000
     if report:
@@ -258,12 +259,94 @@ class TestDirectionalPermission(unittest.TestCase):
     for _ in range(int(pcm)):
       p.events.add(EventName.pcmEnable)
     cs = structs.CarState(canValid=True, brakePressed=brake)
-    cs.cruiseState.available = cs.cruiseState.enabled = True
+    cs.cruiseState.available = True
+    cs.cruiseState.enabled = acc
     if edge is not None:
       cs.buttonEvents = [structs.CarState.ButtonEvent(type="lkas", pressed=edge)]
     p.update(cs, fresh=fresh)
     p.selfdrive.CS_prev = cs
     return p.active
+
+  def configure_unified(self, enabled):
+    from unittest.mock import Mock
+    from opendbc.car.subaru.values import SubaruSafetyFlags
+    from openpilot.sunnypilot.mads.helpers import set_alternative_experience
+
+    params = Mock()
+    params.get_bool.side_effect = {"Mads": True, "MadsUnifiedEngagementMode": enabled}.__getitem__
+    params.get.return_value = 0
+    set_alternative_experience(self.policy.CP, structs.CarParamsSP(), params)
+    self.ps.safetyParam = self.policy.CP.safetyConfigs[0].safetyParam
+    self.assertEqual(bool(self.ps.safetyParam & SubaruSafetyFlags.OUTBACK_UNIFIED), enabled)
+    self.policy.unified_engagement_mode = enabled
+
+  def test_unified_requires_new_permission_and_off_wins(self):
+    from openpilot.selfdrive.selfdrived.events import ET
+    self.configure_unified(True)
+    self.assertFalse(self.tick(pcm=True, report=True))
+    self.assertFalse(self.tick())
+    self.assertNotIn(ET.ENABLE, self.policy.selfdrive.state_machine.current_alert_types)
+    self.assertTrue(self.tick(report=True))
+    self.assertIn(ET.ENABLE, self.policy.selfdrive.state_machine.current_alert_types)
+    self.assertFalse(self.tick(False, report=True))
+    self.assertFalse(self.tick(report=True))
+    self.assertFalse(self.tick(pcm=True, report=True))
+
+  def test_unified_pre_enabled_is_not_active(self):
+    self.configure_unified(True)
+    self.policy.selfdrive.active = False
+    self.assertFalse(self.tick(pcm=True))
+    self.policy.selfdrive.active = True
+    self.assertFalse(self.tick(report=True))
+
+  def test_unified_needs_both_grants_only_at_engagement(self):
+    self.configure_unified(True)
+    self.ps.controlsAllowed = False
+    self.assertFalse(self.tick(pcm=True))
+    self.assertFalse(self.tick(report=True))
+    self.ps.controlsAllowed = True
+    self.assertTrue(self.tick(report=True))
+    self.ps.controlsAllowed = False
+    self.policy.selfdrive.active = self.policy.selfdrive.enabled = False
+    self.assertTrue(self.tick(acc=False, report=True))
+
+  def test_unified_permission_denied(self):
+    self.configure_unified(True)
+    self.ps.controlsAllowedLateral = False
+    self.assertFalse(self.tick(pcm=True))
+    self.assertFalse(self.tick(report=True))
+    self.assertFalse(self.tick(elapsed=251, report=True))
+    self.assertTrue(self.policy.events_sp.has(EventNameSP.manualSteeringRequired))
+    self.ps.controlsAllowedLateral = True
+    self.assertFalse(self.tick(report=True))
+
+  def test_unified_cancellation(self):
+    self.configure_unified(True)
+    self.assertFalse(self.tick(pcm=True))
+    self.assertFalse(self.tick(acc=False, report=True))
+    self.assertFalse(self.tick(report=True))
+
+  def test_unified_off_same_batch(self):
+    self.configure_unified(True)
+    self.assertFalse(self.tick(False, pcm=True))
+    self.assertFalse(self.tick(report=True))
+
+  def test_unified_brake_or_rejected_engagement(self):
+    self.configure_unified(True)
+    self.assertFalse(self.tick(pcm=True, brake=True))
+    self.assertFalse(self.tick(report=True))
+    self.policy.selfdrive.active = self.policy.selfdrive.enabled = False
+    self.assertFalse(self.tick(acc=False))
+    self.assertFalse(self.tick(pcm=True))
+    self.assertFalse(self.tick(report=True))
+
+  def test_disabled_unified_still_allows_lane_centering(self):
+    self.configure_unified(True)
+    self.configure_unified(False)
+    self.assertFalse(self.tick(pcm=True))
+    self.assertFalse(self.tick(report=True))
+    self.assertFalse(self.tick(True))
+    self.assertTrue(self.tick(report=True))
 
   def test_acc_cannot_grant_or_mask_loss(self):
     from openpilot.selfdrive.selfdrived.events import ET

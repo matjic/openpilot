@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 
 from openpilot.common.params import Params
 from opendbc.car import structs
+from opendbc.car.subaru.values import SubaruSafetyFlags, uses_directional_lkas
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
@@ -43,6 +44,12 @@ def read_steering_mode_param(CP: structs.CarParams, CP_SP: structs.CarParamsSP, 
 def set_alternative_experience(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params):
   enabled = params.get_bool("Mads")
   steering_mode = read_steering_mode_param(CP, CP_SP, params)
+
+  if uses_directional_lkas(CP) and CP.safetyConfigs:
+    config = CP.safetyConfigs[0]
+    config.safetyParam &= ~int(SubaruSafetyFlags.OUTBACK_UNIFIED)
+    if enabled and params.get_bool("MadsUnifiedEngagementMode"):
+      config.safetyParam |= SubaruSafetyFlags.OUTBACK_UNIFIED.value
 
   if enabled:
     CP.alternativeExperience |= ALTERNATIVE_EXPERIENCE.ENABLE_MADS

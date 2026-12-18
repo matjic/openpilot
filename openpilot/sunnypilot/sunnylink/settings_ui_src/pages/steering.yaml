@@ -15,8 +15,8 @@ sections:
     widget: toggle
     title: Enable Modular Assistive Driving System (MADS)
     description: >-
-      Enable MADS. On Outbacks with detected cruise buttons, press Lane Centering separately to start steering with MADS.
-      Neither Cruise Main nor adaptive cruise control (ACC) starts steering. Turn MADS off for standard sunnypilot engagement and disengagement.
+      On Outbacks with detected cruise buttons, use Lane Centering or enable Unified Engagement Mode to start steering when ACC engages.
+      Turn MADS off for standard sunnypilot engagement and disengagement.
     enablement:
     - $ref: '#/macros/offroad'
   sub_panels:
@@ -31,7 +31,7 @@ sections:
     - key: MadsMainCruiseAllowed
       widget: toggle
       title: Toggle with Main Cruise
-      description: 'On Outbacks with detected cruise buttons, press Lane Centering separately to start steering. Cruise Main alone cannot start steering. For vehicles without an LFA/LKAS button, disabling this can prevent lateral engagement.'
+      description: 'Cruise Main alone cannot start steering on Outbacks with detected cruise buttons. For vehicles without an LFA/LKAS button, disabling this can prevent lateral engagement.'
       enablement:
       - $ref: '#/macros/offroad'
       - $ref: '#/macros/mads_full_platforms'
@@ -41,12 +41,10 @@ sections:
       title: Unified Engagement Mode (UEM)
       description: >-
         Engage steering and speed control together when cruise control engages. Steering stays active until you disable it
-        with the MADS button or turn off the car. On Outbacks with detected cruise buttons, this setting has no effect.
-        Press Lane Centering separately to start steering.
+        with the MADS button or turn off the car.
       enablement:
       - $ref: '#/macros/offroad'
       - $ref: '#/macros/mads_full_platforms'
-      - {type: capability, field: subaru_directional_lkas, equals: false}
     - key: MadsSteeringMode
       widget: multiple_button
       title: Steering Mode on Brake Pedal

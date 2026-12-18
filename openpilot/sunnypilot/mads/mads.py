@@ -11,7 +11,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
-from opendbc.car.subaru.values import uses_directional_lkas
+from opendbc.car.subaru.values import SubaruSafetyFlags, uses_directional_lkas
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.common.params import Params
@@ -42,6 +42,7 @@ class ModularAssistiveDrivingSystem:
     self.available = False
     self.lateral_mismatch_counter = 0
     self._request_ns: int | None = None
+    self._pending_unified = False
     self.allow_always = False
     self.no_main_cruise = False
     self.selfdrive = selfdrive
@@ -240,11 +241,20 @@ class ModularAssistiveDrivingSystem:
     if not states or not self.CP.safetyConfigs or any(ps.safetyModel not in IGNORED_SAFETY_MODES for ps in list(states)[1:]):
       return False
     ps = states[0]
+    if self._request_ns is not None and self._pending_unified and not ps.controlsAllowed:
+      return False
     return (ps.safetyModel == SafetyModel.subaru and ps.safetyParam == self.CP.safetyConfigs[0].safetyParam and
             ps.alternativeExperience == self.CP.alternativeExperience and bool(ps.alternativeExperience & ALTERNATIVE_EXPERIENCE.ENABLE_MADS) and
             not ps.safetyRxChecksInvalid and ps.controlsAllowedLateral)
 
-  def _check_directional_permission(self, CS: structs.CarState, now: int, fresh: bool):
+  def _unified_acc_edge(self, CS: structs.CarState) -> bool:
+    prev = self.selfdrive.CS_prev
+    return (not self.block_unified_engagement_mode() and self.selfdrive.active and self.events.has(EventName.pcmEnable) and
+            prev.cruiseState.available and not prev.cruiseState.enabled and CS.cruiseState.enabled and
+            not prev.brakePressed and not CS.brakePressed and bool(self.CP.safetyConfigs) and
+            bool(self.CP.safetyConfigs[0].safetyParam & SubaruSafetyFlags.OUTBACK_UNIFIED))
+
+  def _check_directional_permission(self, CS: structs.CarState, now: int, fresh: bool, unified: bool):
     # Keep both the engagement alert and the state transition pending until a
     # post-request Panda sample confirms independent lateral permission.
     resume = self.events_sp.has(EventNameSP.silentLkasEnable)
@@ -264,13 +274,17 @@ class ModularAssistiveDrivingSystem:
     # must not let it silently restart the permission timeout.
     if self.enabled and self._request_ns is not None and blocked and not off:
       self.events_sp.add(EventNameSP.manualSteeringRequired)
-    if blocked and (requested or self._request_ns is not None) and not off and not self.enabled:
+    if blocked and (requested or unified or self._request_ns is not None) and not off and not self.enabled:
       self.events_sp.add(EventNameSP.manualSteeringRequired)
       alerts.append(ET.USER_DISABLE if self.selfdrive.enabled or not self.state_machine.check_contains(ET.NO_ENTRY) else ET.NO_ENTRY)
+    if self._request_ns is not None and self._pending_unified:
+      if not (self.selfdrive.active and CS.cruiseState.enabled and self.unified_engagement_mode) or CS.brakePressed:
+        self._request_ns = None
     if blocked or (self.enabled and not resume):
       self._request_ns = None
-    elif (requested or resume) and self._request_ns is None:
+    elif (requested or resume or unified) and self._request_ns is None:
       self._request_ns = now
+      self._pending_unified = unified and not requested
 
     if self._request_ns is not None:
       if now - self._request_ns > PANDA_TIMEOUT_NS:
@@ -281,6 +295,9 @@ class ModularAssistiveDrivingSystem:
       elif self._panda_allows_steering(now):
         self._request_ns = None
         self.events_sp.add(EventNameSP.silentLkasEnable if resume else EventNameSP.lkasEnable)
+        # ACC engaged on an earlier tick, so its alert types no longer include ENABLE.
+        if self.selfdrive.enabled and not resume and ET.ENABLE not in alerts:
+          alerts.append(ET.ENABLE)
     elif self.active and not self.events_sp.contains(ET.USER_DISABLE) and not self._panda_allows_steering(now):
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
       if self.selfdrive.enabled:
@@ -294,11 +311,13 @@ class ModularAssistiveDrivingSystem:
     if not directional:
       self.data_sample()
 
+    # Capture the accepted PCM edge before removing cruise events from MADS.
+    unified = directional and self._unified_acc_edge(CS)
     self.update_events(CS)
 
     if not self.CP.passive and self.selfdrive.initialized:
       if directional:
-        self._check_directional_permission(CS, time.clock_gettime_ns(PANDA_CLOCK), fresh)
+        self._check_directional_permission(CS, time.clock_gettime_ns(PANDA_CLOCK), fresh, unified)
       self.enabled, self.active = self.state_machine.update()
 
     # Copy of previous SelfdriveD states for MADS events handling
