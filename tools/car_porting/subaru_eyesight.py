@@ -1,12 +1,15 @@
-"""Observe Gen 2 EyeSight button diagnostics and compare with ordinary Outback CAN."""
+"""Observe Gen 2 Outback EyeSight diagnostics, buttons, brake signals and bookmarks."""
 import argparse
 import json
 import sys
 from collections import Counter
+from pathlib import Path
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, uds
 from opendbc.car.subaru.values import CAR, DBC, CanBus, GEN2_ES_BUTTONS_DID, GLOBAL_ES_ADDR
+
+from tools.car_porting.subaru_brakes import STREAMS, BrakeMonitor, brake_events
 
 RESPONSE_ADDR = uds.get_rx_addr_for_tx_addr(GLOBAL_ES_ADDR)
 READ = uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER
@@ -170,10 +173,12 @@ class EyeSightMonitor:
 def live_events():
   from openpilot.cereal import messaging
   sock = messaging.sub_sock("can")
+  marks = messaging.sub_sock("userBookmark")
   while True:
     event = messaging.recv_one(sock)
-    if event is not None:
-      yield event
+    if event is None:
+      continue
+    yield from sorted([event, *messaging.drain_sock(marks)], key=lambda e: e.logMonoTime)
 
 
 def recorded_events(filename):
@@ -186,19 +191,59 @@ def recorded_events(filename):
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   source = parser.add_mutually_exclusive_group(required=True)
-  source.add_argument("--live", action="store_true", help="Subscribe to the local can service until Ctrl-C")
-  source.add_argument("--rlog", help="Path to a full-rate rlog, including .bz2 or .zst")
+  source.add_argument("--live", action="store_true", help="Subscribe to local CAN and bookmarks until Ctrl-C")
+  source.add_argument("--rlog", nargs="+", help="One route directory or consecutive full-rate rlogs")
+  parser.add_argument("--labels", type=Path, help="JSON parking-brake transition labels for offline CAN bit search")
   parser.add_argument("--bus", type=int, choices=(0, 1, 2), default=CanBus.camera, help="EyeSight diagnostic response bus (default 2)")
   args = parser.parse_args()
+  search = None
+  if args.labels:
+    if args.live:
+      parser.error("--labels requires a recorded route")
+    from tools.car_porting.subaru_brake_bits import BrakeBitSearch
+    try:
+      search = BrakeBitSearch.load(args.labels)
+    except (ValueError, OSError) as exc:
+      parser.error(str(exc))
   monitor = EyeSightMonitor(args.bus)
-  events = live_events() if args.live else recorded_events(args.rlog)
+  brakes = BrakeMonitor()
+  if args.live:
+    events = live_events()
+  else:
+    from tools.car_porting.subaru_acc import segments
+    try:
+      files = segments([Path(path) for path in args.rlog])
+    except ValueError as exc:
+      parser.error(str(exc))
+    if files[-1][0] - files[0][0] + 1 != len(files):
+      parser.error("Use consecutive segments from one route for bookmark matching")
+    events = (event for _, path in files for event in brake_events(path))
   print("Passive only. No diagnostic replies are expected unless another device requests them.", file=sys.stderr)
   try:
     for event in events:
+      for record in brakes.observe(event):
+        print(json.dumps(record), flush=True)
+      if event.which() != "can":
+        continue
+      if search is not None:
+        search.observe(event)
       for record in monitor.observe(event):
         print(json.dumps(record), flush=True)
+  except (ValueError, OSError) as exc:
+    parser.error(str(exc))
   except KeyboardInterrupt:
-    pass
+    search = None
+  for record in brakes.summary():
+    print(json.dumps(record))
+  if search is not None:
+    try:
+      print(json.dumps(search.results()))
+    except ValueError as exc:
+      parser.error(str(exc))
+  print("Brake monitor:", dict(brakes.counts), file=sys.stderr)
+  missing = [name for name, _ in STREAMS.values() if not brakes.counts[name]]
+  if missing:
+    print("Missing brake context:", ", ".join(missing), file=sys.stderr)
   counts = monitor.counts
   for did in WATCHED:
     key = did.hex()

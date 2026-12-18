@@ -24,9 +24,11 @@ python3 -m tools.car_porting.subaru_eyesight --rlog /path/to/rlog.zst
 python3 -m tools.car_porting.subaru_eyesight --live > /tmp/eyesight-monitor.jsonl 2> /tmp/eyesight-monitor-summary.txt
 ```
 
-The monitor sends nothing. It subscribes to received CAN traffic. Running it alone will not cause EyeSight to report voltages.
+The monitor sends nothing. It subscribes to received CAN traffic and user bookmarks. Running it alone will not cause EyeSight to report voltages.
 Stop with Ctrl-C to write the summary to stderr. The example saves temporary files on the device. JSON lines include monotonic
-`time_ns`, bus, and the following observations when available.
+`time_ns`, the bus where applicable, and the following observations when available.
+
+- [Brake and hold context](subaru_acc.md#check-parking-brake-and-cruise-hold), including parking-brake candidates and bookmark matches.
 
 - Initial and changed Main, Set and Resume states on bus 1. An empty `pressed` list means all three mapped signals are clear.
 - Initial and changed `lkas_dash_state` from the camera on bus 2. This describes the display and cannot independently label taps.

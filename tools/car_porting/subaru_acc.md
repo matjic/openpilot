@@ -79,3 +79,56 @@ For ACC adjustments, review samples where cruise stays engaged and conventional 
 cancellation, initial engagement and resume from HOLD. Compare with the [EyeSight manual, pp. 56–57](https://techinfo.subaru.com/stis/doc/ownerManual/MSA5M2214A_STIS.pdf#page=56).
 A brief press goes to the next five-unit boundary. Holding moves in one-unit steps. Timing correlations
 cannot establish controller ownership or prove that the vehicle would accept an external command.
+
+## Check parking brake and cruise hold
+
+Use the EyeSight monitor on the comma four, or replay consecutive full-rate segments from one route on a computer. The standard rlog already contains the necessary CAN and bookmark events. The live command is optional. It subscribes to existing services and sends no CAN frames or diagnostic requests.
+
+```bash
+python3 -m tools.car_porting.subaru_eyesight --live > brakes.jsonl
+python3 -m tools.car_porting.subaru_eyesight --rlog "$dest" > replay-brakes.jsonl
+grep -E '"event": "bookmark(_match)?"|"edge":' replay-brakes.jsonl
+```
+
+Use a separate observation of the parking-brake indicator to label each bookmark with the actual state and whether Auto Vehicle Hold was in use. Include observations with cruise Main off and pedal-only observations. Keep the action order and times separately because a bookmark carries no apply/release label. The most useful comparison is whether the candidate tracks the indicator through both application and release with cruise off.
+
+| Source | What to compare |
+|---|---|
+| Bus 1 ES_Distance, ES_Status and CruiseControl | Candidate Cruise_EPB, Cruise_Hold, Main, ACC, cancel, resume and cruise braking |
+| Bus 1 Brake_Status, Brake_Pedal, Brake_Pressure_L_R and ES_Brake | Pedal input, brake lights, EyeSight braking, nonzero pressure and AEB status |
+| Bus 1 Wheel_Speeds and bus 0 Transmission, Throttle, Dashlights and BodyInfo | All wheels zero, raw gear (4 is Park), accelerator input, left front belt and door bits |
+| Bus 2 ES_DashStatus | Display cruise state and brake lights |
+
+`brake_signal` shows initial values and changes. Brake_Pedal, Throttle_Pedal and EyeSight Brake_Pressure include raw counts and nonzero flags. Brake_Pressure_L_R (0x138) adds Brake_1 and Brake_2 as raw counts. No physical units, sensor locations or VDC/Auto Vehicle Hold attribution have been verified for these two channels. An `edge` on Cruise_EPB or Cruise_Hold includes the most recent context from the CAN batch. Missing streams are omitted and samples older than 350 ms appear as null. A CAN gap, reversed time or invalid batch resets the baseline. The first sample after a reset cannot establish an edge.
+
+`bookmark_match` pairs each bookmark with every observed EPB or hold edge within three seconds. Positive offsets mean the edge followed the bookmark. A match is timing evidence only. Check the summary on stderr for missing streams, rejected frames and counts of asserted EPB samples by Main, ACC and hold state. An absent or stale signal is unknown.
+
+Across the two December 16 recordings, ACC was active for all 2,216 asserted Cruise_EPB samples. Cruise_Hold was active for 2,199 of them. Fifteen of the exceptions followed hold releases and two were isolated one-frame pulses. These observations do not establish manual parking-brake or Auto Vehicle Hold status. No output from this monitor feeds vehicle control.
+
+### Transition timing
+
+Each `brake_transition` reports a change in EPB, hold, driver brake switch, brake pedal nonzero, EyeSight pressure nonzero or all wheels zero. Its `preceding` object gives the latest transition of each other signal within ten seconds, including the new value and elapsed milliseconds. A missing or stale stream loses its timing history. Changes in one CAN batch share a timestamp and their frame order cannot establish causality.
+
+At end of replay or on Ctrl-C, `brake_timing` groups intervals involving EPB or hold by the two fields and their transition directions. Count, minimum, mean and maximum describe those observed pairs. The same earlier transition can contribute to multiple observations.
+
+### Screen for a separate parking-brake bit
+
+Copy the device monotonic `time_ns` values from bookmarks or independently timed observations into a JSON file. Each state is the independently observed indicator state **after** the change. Use at least four alternating changes more than three seconds apart. The sample times below are placeholders.
+
+```json
+[
+  {"time_ns": 10000000000, "state": "applied"},
+  {"time_ns": 15000000000, "state": "released"},
+  {"time_ns": 20000000000, "state": "applied"},
+  {"time_ns": 25000000000, "state": "released"}
+]
+```
+
+```bash
+python3 -m tools.car_porting.subaru_eyesight --rlog "$dest" --labels labels.json > labeled.jsonl
+grep '"event": "brake_bit_search"' labeled.jsonl
+```
+
+The offline search checks both polarities on buses 0–2, grouped by address and payload length. Each 3-second window must contain exactly one transition of a candidate bit, within one second of the label. Streams need coverage within 250 ms of both window boundaries and no interval above 250 ms. Known DBC checksum and counter fields are excluded. Bit zero is the low bit of byte zero. Offsets are measured from each label to the first changed sample.
+
+The search reports mapped and unmapped candidates. A matching bit may track pedal use, ACC hold, or another correlated action. Check it against independent observations including pedal-only events and a separate recording. An empty list rules out only matches under these timing and coverage conditions. This search cannot distinguish unlabeled actions from bookmarks alone.
