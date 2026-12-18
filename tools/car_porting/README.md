@@ -21,14 +21,24 @@ Run from the repository root in the sunnypilot environment. Use a full-rate rlog
 
 ```bash
 python3 -m tools.car_porting.subaru_eyesight --rlog /path/to/rlog.zst
-python3 -m tools.car_porting.subaru_eyesight --live
+python3 -m tools.car_porting.subaru_eyesight --live > /tmp/eyesight-monitor.jsonl 2> /tmp/eyesight-monitor-summary.txt
 ```
 
-The monitor sends nothing. It prints JSON lines with monotonic timestamps, initial and changed cruise button states on bus 1,
-and raw EyeSight diagnostic replies for DID 0x1130 on bus 2 (override with `--bus`). An empty pressed list means all three
-mapped buttons are released. The diagnostic payload has no assumed button mapping. It can only appear if another client
-requested it and the response is visible to the device. Zero replies during normal driving are expected.
-Multi-frame replies require the entire exchange to be present. Stop live monitoring with Ctrl-C to see the summary on stderr.
+The monitor sends nothing. It subscribes to received CAN traffic. Running it alone will not cause EyeSight to report voltages.
+Stop with Ctrl-C to write the summary to stderr. The example saves temporary files on the device. JSON lines include monotonic
+`time_ns`, bus, and the following observations when available.
+
+- Initial and changed Main, Set and Resume states on bus 1. An empty `pressed` list means all three mapped signals are clear.
+- Initial and changed `lkas_dash_state` from the camera on bus 2. This describes the display and cannot independently label taps.
+- Observed single-identifier reads and complete positive payloads for 1130, 41B1 and 41B2 on bus 2 (override the diagnostic bus
+  with `--bus`). Replies can be visible even when requests are missing. Multi-frame replies require all data frames.
+- `candidate_volts` for 41B1 (Port14) and 41B2 (Port16) assumes one unsigned byte from 0 to 50 and 0.1 V per count.
+  Other payloads remain raw. These [comparison database items](subaru_lkas_audit.md#ssm-diagnostic-databases-202201)
+  are unverified on the US Outback. No voltage is interpreted as a button press.
+- A negative response contains no DID. The monitor reports `preceding_did` only for a unique outstanding request.
+  Overlapping or uncertain exchanges are reported separately. Requests with no confirmed response by the end of
+  capture or after a one-second inactivity gap count as missing. Pending replies can extend the observation window.
+  Zero reads and zero replies leave support unknown.
 
 ### [Outback ACC adjustment analysis](subaru_acc.py)
 

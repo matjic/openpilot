@@ -9,6 +9,7 @@ from openpilot.cereal import log, custom
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
+from opendbc.car.subaru.values import CAR as SUBARU, SubaruFlags
 from openpilot.common.params import Params
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, MADS_NO_ACC_MAIN_BUTTON
 from openpilot.sunnypilot.mads.state import StateMachine, GEARS_ALLOW_PAUSED_SILENT
@@ -151,6 +152,8 @@ class ModularAssistiveDrivingSystem:
 
     selfdrive_enable_events = self.events.has(EventName.pcmEnable) or self.events.has(EventName.buttonEnable)
     set_speed_btns_enable = any(be.type in SET_SPEED_BUTTONS for be in CS.buttonEvents)
+    directional_lkas = self.CP.carFingerprint == SUBARU.SUBARU_OUTBACK and bool(self.CP.flags & SubaruFlags.HAS_CRUISE_BUTTONS)
+    lkas_off = directional_lkas and any(be.type == ButtonType.lkas and not be.pressed for be in CS.buttonEvents)
 
     # wrongCarMode alert only or actively block control
     self.get_wrong_car_mode(selfdrive_enable_events or set_speed_btns_enable)
@@ -159,11 +162,11 @@ class ModularAssistiveDrivingSystem:
       if self.pedal_pressed_non_gas_pressed(CS):
         self.events_sp.add(EventNameSP.pedalPressedAlertOnly)
 
-      if self.block_unified_engagement_mode():
+      if lkas_off or self.block_unified_engagement_mode():
         self.events.remove(EventName.pcmEnable)
         self.events.remove(EventName.buttonEnable)
     else:
-      if self.main_enabled_toggle:
+      if self.main_enabled_toggle and not lkas_off and (not directional_lkas or CS.canValid):
         if CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available:
           self.events_sp.add(EventNameSP.lkasEnable)
 
@@ -171,7 +174,14 @@ class ModularAssistiveDrivingSystem:
       if be.type == ButtonType.cancel:
         if not self.selfdrive.enabled and self.selfdrive.enabled_prev:
           self.events_sp.add(EventNameSP.manualLongitudinalRequired)
-      if be.type == ButtonType.lkas and be.pressed and (CS.cruiseState.available or self.allow_always):
+      if be.type == ButtonType.lkas and (CS.cruiseState.available or self.allow_always):
+        if directional_lkas:
+          # Outback reports the direction of a display change. A restored Ready
+          # must never undo an existing Main engagement.
+          if be.pressed == self.enabled or (be.pressed and (lkas_off or not CS.canValid or not self.selfdrive.CS_prev.cruiseState.available)):
+            continue
+        elif not be.pressed:
+          continue
         if self.enabled:
           if self.selfdrive.enabled:
             self.events_sp.add(EventNameSP.manualSteeringRequired)
@@ -195,7 +205,7 @@ class ModularAssistiveDrivingSystem:
             self.events_sp.remove(EventNameSP.lkasEnable)
             self.events_sp.add(EventNameSP.pedalPressedAlertOnly)
 
-    if self.should_silent_lkas_enable(CS):
+    if not lkas_off and self.should_silent_lkas_enable(CS):
       if self.state_machine.state == State.paused:
         self.events_sp.add(EventNameSP.silentLkasEnable)
 
