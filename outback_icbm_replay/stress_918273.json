@@ -1,0 +1,186 @@
+{
+  "seed": 918273,
+  "pairs_per_profile": 64,
+  "runs_with_outcome": {
+    "timing": {
+      "fixed": {
+        "clean": 64,
+        "settled": 64,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 64,
+        "settled": 64,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      }
+    },
+    "loss": {
+      "fixed": {
+        "clean": 47,
+        "settled": 64,
+        "wrong_way": 17,
+        "overshoots": 17,
+        "reversals": 17,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 64,
+        "settled": 64,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      }
+    },
+    "retarget": {
+      "fixed": {
+        "clean": 0,
+        "settled": 2,
+        "wrong_way": 39,
+        "overshoots": 0,
+        "reversals": 21,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 13,
+        "settled": 37,
+        "wrong_way": 39,
+        "overshoots": 0,
+        "reversals": 21,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      }
+    },
+    "reverse": {
+      "fixed": {
+        "clean": 18,
+        "settled": 38,
+        "wrong_way": 39,
+        "overshoots": 0,
+        "reversals": 21,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 18,
+        "settled": 38,
+        "wrong_way": 39,
+        "overshoots": 0,
+        "reversals": 21,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      }
+    },
+    "extend": {
+      "fixed": {
+        "clean": 35,
+        "settled": 35,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 35,
+        "settled": 35,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      }
+    },
+    "driver": {
+      "fixed": {
+        "clean": 16,
+        "settled": 16,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 16,
+        "settled": 16,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 0,
+        "new_during_driver": 0
+      }
+    },
+    "early": {
+      "fixed": {
+        "clean": 7,
+        "settled": 39,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 32,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 7,
+        "settled": 39,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 32,
+        "new_during_driver": 0
+      }
+    },
+    "committed": {
+      "fixed": {
+        "clean": 0,
+        "settled": 46,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 62,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 0,
+        "settled": 46,
+        "wrong_way": 0,
+        "overshoots": 0,
+        "reversals": 0,
+        "after_intervention": 62,
+        "new_during_driver": 0
+      }
+    },
+    "combined": {
+      "fixed": {
+        "clean": 0,
+        "settled": 0,
+        "wrong_way": 38,
+        "overshoots": 0,
+        "reversals": 7,
+        "after_intervention": 60,
+        "new_during_driver": 0
+      },
+      "adaptive": {
+        "clean": 2,
+        "settled": 12,
+        "wrong_way": 38,
+        "overshoots": 0,
+        "reversals": 7,
+        "after_intervention": 60,
+        "new_during_driver": 0
+      }
+    }
+  }
+}

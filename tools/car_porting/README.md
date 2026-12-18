@@ -30,6 +30,16 @@ mapped buttons are released. The diagnostic payload has no assumed button mappin
 requested it and the response is visible to the device. Zero replies during normal driving are expected.
 Multi-frame replies require the entire exchange to be present. Stop live monitoring with Ctrl-C to see the summary on stderr.
 
+### [Outback ACC adjustment analysis](subaru_acc.py)
+
+Use a recorded drive with ordinary SET/− and RES/+ taps and holds. The offline analyzer reads only local CAN
+events. It never connects to the vehicle. See the [retrieval and analysis guide](subaru_acc.md) for SSH setup,
+copying full-rate segments from a comma four, and interpreting the output.
+
+```bash
+python3 -m tools.car_porting.subaru_acc --rlog /path/to/one-route > adjustments.jsonl
+```
+
 ### [tools/car_porting/auto_fingerprint.py](/tools/car_porting/auto_fingerprint.py)
 
 Given a route and platform, automatically inserts FW fingerprints from the platform into the correct place in fingerprints.py
