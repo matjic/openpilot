@@ -92,6 +92,8 @@ class SpeedLimitAssist:
     self._plus_hold = 0.
     self._minus_hold = 0.
     self._release_toggle_prev = 0
+    self._pressed = 0
+    self._ignore_until_release = 0
 
     # TODO-SP: SLA's own output_a_target for planner
     # Solution functions mapped to respective states
@@ -151,8 +153,10 @@ class SpeedLimitAssist:
       set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
       self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
 
-  def update_buttons(self, release_toggle: int) -> None:
-    released = self._release_toggle_prev ^ release_toggle
+  def update_buttons(self, release_toggle: int, pressed: int = 0) -> None:
+    released = (self._release_toggle_prev ^ release_toggle) & ~self._ignore_until_release
+    self._pressed = pressed
+    self._ignore_until_release &= pressed
     self._release_toggle_prev = release_toggle
     if not released:
       return
@@ -403,8 +407,13 @@ class SpeedLimitAssist:
     self.v_ego = v_ego
     self.a_ego = a_ego
 
-    # Buttons are sampled before the resolver. A release on recovery predates the new prompt.
-    if not has_speed_limit or not self._has_speed_limit:
+    # Releases are sampled before resolution. Only consume them against the
+    # same pending prompt, including its offset, that the driver saw.
+    same_prompt = (self.state == SpeedLimitAssistState.preActive and self._has_speed_limit and has_speed_limit and
+                   self._speed_limit == speed_limit and self._speed_limit_final_last == speed_limit_final_last)
+    if not same_prompt or not long_enabled:
+      # A press that began before this prompt cannot confirm it on release.
+      self._ignore_until_release |= self._pressed
       self._plus_hold = self._minus_hold = 0.
     self._has_speed_limit = has_speed_limit
     self._speed_limit = speed_limit

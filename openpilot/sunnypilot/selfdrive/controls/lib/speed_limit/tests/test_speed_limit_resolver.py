@@ -226,6 +226,37 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
     resolver.update(15., sm)
     assert resolver.speed_limit == 15.
 
+  def test_same_limits_on_distant_sign_do_not_keep_approach(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_only
+    resolver.frame = 1
+    sm = setup_sm_mock(mocker)
+    sm["carStateSP"].speedLimit = 0.
+    data = sm["liveMapDataSP"]
+    data.speedLimit, data.speedLimitAhead, data.speedLimitAheadValid = 30., 15., True
+    for speed, distance, expected in ((25., 80., 15.), (18., 65., 15.), (18., 67., 15.), (18., 2000., 30.), (25., 80., 15.)):
+      data.speedLimitAheadDistance = distance
+      resolver.update(speed, sm)
+      assert resolver.speed_limit == expected
+
+  def test_malformed_sign_does_not_restore_high_limit(self, resolver_class, mocker):
+    resolver = resolver_class()
+    resolver.policy = Policy.map_data_only
+    resolver.frame = 1
+    sm = setup_sm_mock(mocker)
+    sm["carStateSP"].speedLimit = 0.
+    data = sm["liveMapDataSP"]
+    data.speedLimit, data.speedLimitAhead, data.speedLimitAheadValid = 30., 15., True
+    data.speedLimitAheadDistance = 80.
+    resolver.update(25., sm)
+    deadline = resolver._map_limit_expiry
+    for distance in (-1., float("nan"), float("inf")):
+      data.speedLimitAheadDistance = distance
+      resolver.update(18., sm)
+      assert not resolver.speed_limit_valid
+      assert resolver.speed_limit_last == 15.
+      assert resolver._map_limit_expiry == deadline
+
   def test_republished_map_keeps_writer_deadline(self, resolver_class, mocker):
     resolver = resolver_class()
     resolver.policy = Policy.map_data_only

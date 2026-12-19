@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
 import time
 
 import openpilot.cereal.messaging as messaging
@@ -18,6 +19,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Polic
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
+APPROACH_DISTANCE_TOLERANCE = 25.  # metres of position jitter relative to the closest observation
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
 
 
@@ -74,6 +76,7 @@ class SpeedLimitResolver:
     self.speed_limit_final_last = 0.
     self.speed_limit_offset = 0.
     self._approaching_limits: tuple[float, float] | None = None
+    self._closest_distance = math.inf
     self._map_limit_expiry = None
 
   def update_speed_limit_states(self) -> None:
@@ -149,6 +152,9 @@ class SpeedLimitResolver:
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
 
+    # A malformed distance must not restore a higher target or refresh the cache.
+    if map_data.speedLimitAheadValid and (not math.isfinite(map_data.speedLimitAheadDistance) or map_data.speedLimitAheadDistance < 0.):
+      return None
     if self._map_limit_expiry is None or now >= self._map_limit_expiry:
       self._approaching_limits = None
     self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, map_age)
@@ -157,7 +163,8 @@ class SpeedLimitResolver:
   def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float, map_age: float) -> None:
     map_data = sm['liveMapDataSP']
 
-    distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - self.v_ego * map_age)
+    observed_distance = map_data.speedLimitAheadDistance
+    distance_to_speed_limit_ahead = max(0., observed_distance - self.v_ego * map_age)
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
@@ -165,13 +172,16 @@ class SpeedLimitResolver:
     # Only anticipate a reduction. A higher limit applies once it becomes current.
     # Once slowing for that reduction, a shrinking braking distance must
     # not restore the higher target before reaching the sign.
-    approaching = self._approaching_limits == (speed_limit, next_speed_limit)
+    # Compare measured distances. Extrapolation between map reports varies with ego speed.
+    approaching = (self._approaching_limits == (speed_limit, next_speed_limit) and
+                   observed_distance <= self._closest_distance + APPROACH_DISTANCE_TOLERANCE)
     self._approaching_limits = None
     if 0. < next_speed_limit < speed_limit and (approaching or next_speed_limit < self.v_ego):
       adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
       adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
 
       if approaching or distance_to_speed_limit_ahead <= adapt_distance:
+        self._closest_distance = min(self._closest_distance, observed_distance) if approaching else observed_distance
         self._approaching_limits = (speed_limit, next_speed_limit)
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
         self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead

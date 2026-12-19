@@ -1,7 +1,8 @@
 Unreleased
 ========================
-* On Outbacks with detected cruise buttons and MADS enabled, Unified Engagement Mode once again allows ACC engagement to start steering. Cruise Main alone cannot start steering. With unified engagement off, use Lane Centering. The sunnypilot resume prompt is disabled pending verification of parking-brake status.
+* On Outbacks with detected cruise buttons and MADS enabled, Unified Engagement Mode can start steering with ACC only if EyeSight already reports Lane Centering Ready or Active. If it is off, use Lane Centering separately. Cruise Main alone cannot start steering. The sunnypilot resume prompt is disabled pending verification of parking-brake status.
 * Outback MADS now waits for fresh steering permission from Panda. Update sunnypilot, opendbc and Panda together. Old firmware cannot confirm that permission.
+* Speed Limit Assist requires a fresh confirmation when a pending target changes and rechecks upcoming reductions when the reported distance jumps.
 * Speed Limit Assist rejects map updates with missing or expired source timestamps. On vehicles with stock cruise setpoints and openpilot longitudinal control, losing map data retains the existing assisted speed cap until recovery, a manual set-speed change or disengagement.
 * Subaru Manual Parking Brake Mode now requires Stop and Go (Beta). If you previously enabled only Manual Parking Brake Mode, open Vehicle > Subaru Settings while offroad and turn on Stop and Go (Beta) to resume using it.
 

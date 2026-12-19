@@ -282,6 +282,32 @@ class TestSpeedLimitAssist(OpenpilotTestCase):
     self.sla.update(True, False, 15., 0., 25., 15., 15., True, 0., self.events_sp)
     assert self.sla.is_active
 
+  @parameterized.expand([(12.5, 15., 30., ButtonType.accelCruise), (30., 25., 15., ButtonType.decelCruise)], names=["cruise", "old", "new", "button"])
+  def test_confirmation_does_not_follow_replaced_target(self, cruise, old, new, button):
+    self.sla.pcm_op_long = False
+    self.sla.state = SpeedLimitAssistState.preActive
+    self.sla.update(True, False, cruise, 0., cruise, old, old, True, 0., self.events_sp)
+    self.sla.update_buttons(1 << button)
+    for _ in range(2):
+      self.sla.update(True, False, cruise, 0., cruise, new, new, True, 0., self.events_sp)
+      assert self.sla.state == SpeedLimitAssistState.preActive
+    self.sla.update_buttons(0)
+    self.sla.update(True, False, cruise, 0., cruise, new, new, True, 0., self.events_sp)
+    assert self.sla.is_active
+
+  def test_offset_change_while_holding_button_requires_fresh_press(self):
+    self.sla.pcm_op_long = False
+    self.sla.state = SpeedLimitAssistState.preActive
+    plus = 1 << ButtonType.accelCruise
+    self.sla.update(True, False, 12., 0., 12., 15., 15., True, 0., self.events_sp)
+    for toggle, pressed, target in ((0, plus, 15.), (0, plus, 17.), (plus, 0, 17.), (plus, plus, 17.)):
+      self.sla.update_buttons(toggle, pressed)
+      self.sla.update(True, False, 12., 0., 12., 15., target, True, 0., self.events_sp)
+      assert self.sla.state == SpeedLimitAssistState.preActive
+    self.sla.update_buttons(0, 0)
+    self.sla.update(True, False, 12., 0., 12., 15., 17., True, 0., self.events_sp)
+    assert self.sla.is_active
+
   def test_invalid_limit_does_not_consume_button_or_change_setpoint(self):
     helper = VCruiseHelper(self.sla.CP, self.sla.CP_SP)
     helper.v_cruise_cluster_kph = helper.v_cruise_kph = 90.
