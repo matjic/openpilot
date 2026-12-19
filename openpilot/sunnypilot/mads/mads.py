@@ -266,7 +266,11 @@ class ModularAssistiveDrivingSystem:
         while events.has(name):
           events.remove(name)
     off = any(be.type == ButtonType.lkas and not be.pressed for be in CS.buttonEvents)
-    blocked = (off or not CS.cruiseState.available or not CS.canValid or not fresh or
+    # ACC alone must not start steering with the camera already Off. Otherwise
+    # the next Lane Centering tap can produce Ready instead of a disable.
+    pending_unified = self._request_ns is not None and self._pending_unified
+    missing_display = (unified or pending_unified) and not requested and not (self.selfdrive.CS_prev.outbackLkasReady and CS.outbackLkasReady)
+    blocked = (off or missing_display or not CS.cruiseState.available or not CS.canValid or not fresh or
                (CS.brakePressed and self.steering_mode_on_brake != MadsSteeringModeOnBrake.REMAIN_ACTIVE) or
                any(self.state_machine.check_contains(et) for et in (ET.NO_ENTRY, ET.USER_DISABLE, ET.IMMEDIATE_DISABLE)))
     alerts = self.selfdrive.state_machine.current_alert_types
@@ -277,8 +281,11 @@ class ModularAssistiveDrivingSystem:
     if blocked and (requested or unified or self._request_ns is not None) and not off and not self.enabled:
       self.events_sp.add(EventNameSP.manualSteeringRequired)
       alerts.append(ET.USER_DISABLE if self.selfdrive.enabled or not self.state_machine.check_contains(ET.NO_ENTRY) else ET.NO_ENTRY)
-    if self._request_ns is not None and self._pending_unified:
-      if not (self.selfdrive.active and CS.cruiseState.enabled and self.unified_engagement_mode) or CS.brakePressed:
+    if pending_unified:
+      if requested:
+        # A separate qualified Lane Centering request supersedes the pending ACC request.
+        self._request_ns = None
+      elif not (self.selfdrive.active and CS.cruiseState.enabled and self.unified_engagement_mode) or CS.brakePressed:
         self._request_ns = None
     if blocked or (self.enabled and not resume):
       self._request_ns = None

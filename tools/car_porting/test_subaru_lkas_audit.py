@@ -159,6 +159,7 @@ class TestLkasPolicy(unittest.TestCase):
       previous = structs.CarState()
       last_rise = None
       presses = releases = restores = 0
+      acc_display = []
       enabled = False
       for _, path in segments(root.glob(f"0000000{i}--*")):
         with zstandard.ZstdDecompressor().stream_reader(path.read_bytes()) as stream:
@@ -183,6 +184,7 @@ class TestLkasPolicy(unittest.TestCase):
             self.previous = previous
             actions = self.actions(cs, enabled, True, pcm_enable=pcm_enable)
             if pcm_enable:
+              acc_display.append(cs.outbackLkasReady)
               self.assertIn(EventName.pcmEnable, self.removed)
             if EventNameSP.lkasEnable in actions:
               self.assertFalse(enabled)
@@ -196,6 +198,7 @@ class TestLkasPolicy(unittest.TestCase):
               self.assertTrue(enabled)
           previous = cs
       self.assertEqual((presses, releases, restores), expected)
+      self.assertEqual(acc_display, [True] * 4 if i == 0 else [True, False, False])
 
   @unittest.skipUnless(os.getenv("OUTBACK_OBMON"), "Requires December 16 recordings")
   def test_recordings(self):
@@ -241,6 +244,7 @@ class TestDirectionalPermission(unittest.TestCase):
     p.selfdrive = SimpleNamespace(CS_prev=structs.CarState(), enabled=True, active=True, enabled_prev=False, initialized=True, sm=self.sm,
                                   events=p.events, events_sp=p.events_sp, state_machine=SimpleNamespace(current_alert_types=[]))
     p.selfdrive.CS_prev.cruiseState.available = True
+    p.selfdrive.CS_prev.outbackLkasReady = True
     p.enabled_toggle = p.main_enabled_toggle = p.unified_engagement_mode = True
     p.enabled = p.active = p.no_main_cruise = p.allow_always = False
     p.steering_mode_on_brake = p.lateral_mismatch_counter = 0
@@ -248,7 +252,7 @@ class TestDirectionalPermission(unittest.TestCase):
     p._pending_unified = False
     p.state_machine = StateMachine(p)
 
-  def tick(self, edge=None, *, elapsed=10, report=False, brake=False, pcm=False, fresh=True, acc=True):
+  def tick(self, edge=None, *, elapsed=10, report=False, brake=False, pcm=False, fresh=True, acc=True, ready=True):
     p = self.policy
     self.now += elapsed * 1_000_000
     if report:
@@ -261,6 +265,7 @@ class TestDirectionalPermission(unittest.TestCase):
     cs = structs.CarState(canValid=True, brakePressed=brake)
     cs.cruiseState.available = True
     cs.cruiseState.enabled = acc
+    cs.outbackLkasReady = ready and edge is not False
     if edge is not None:
       cs.buttonEvents = [structs.CarState.ButtonEvent(type="lkas", pressed=edge)]
     p.update(cs, fresh=fresh)
@@ -291,6 +296,22 @@ class TestDirectionalPermission(unittest.TestCase):
     self.assertFalse(self.tick(False, report=True))
     self.assertFalse(self.tick(report=True))
     self.assertFalse(self.tick(pcm=True, report=True))
+
+  def test_unified_off_waits_for_manual_ready(self):
+    self.configure_unified(True)
+    self.policy.selfdrive.CS_prev.outbackLkasReady = False
+    self.assertFalse(self.tick(pcm=True, ready=False))
+    self.assertTrue(self.policy.events_sp.has(EventNameSP.manualSteeringRequired))
+    self.assertFalse(self.tick(report=True, ready=False))
+    self.assertFalse(self.tick(True))
+    self.assertTrue(self.tick(report=True))
+    self.assertFalse(self.tick(False, report=True))
+
+  def test_unified_lost_display_cancels_pending(self):
+    self.configure_unified(True)
+    self.assertFalse(self.tick(pcm=True))
+    self.assertFalse(self.tick(ready=False, report=True))
+    self.assertFalse(self.tick(report=True))
 
   def test_unified_pre_enabled_is_not_active(self):
     self.configure_unified(True)

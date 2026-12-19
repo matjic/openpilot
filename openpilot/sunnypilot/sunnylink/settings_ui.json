@@ -19,7 +19,7 @@
               "key": "Mads",
               "widget": "toggle",
               "title": "Enable Modular Assistive Driving System (MADS)",
-              "description": "On Outbacks with detected cruise buttons, use Lane Centering or enable Unified Engagement Mode to start steering when ACC engages. Turn MADS off for standard sunnypilot engagement and disengagement.",
+              "description": "On Outbacks with detected cruise buttons, unified engagement requires EyeSight Lane Centering to be Ready or Active. If it is off, use Lane Centering separately. Turn MADS off for standard sunnypilot engagement and disengagement.",
               "enablement": [
                 {
                   "type": "offroad_only"
@@ -89,7 +89,7 @@
                   "key": "MadsUnifiedEngagementMode",
                   "widget": "toggle",
                   "title": "Unified Engagement Mode (UEM)",
-                  "description": "Engage steering and speed control together when cruise control engages. Steering stays active until you disable it with the MADS button or turn off the car.",
+                  "description": "Engage steering and speed control together when cruise control engages. On Outbacks with detected cruise buttons, EyeSight must already report Lane Centering Ready or Active. Canceling ACC can leave steering active.",
                   "enablement": [
                     {
                       "type": "offroad_only"

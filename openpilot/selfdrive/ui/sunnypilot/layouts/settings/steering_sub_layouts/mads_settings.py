@@ -23,8 +23,8 @@ MADS_STEERING_MODE_OPTIONS = [
   (tr("Disengage"), tr_noop("Disengage: ALC will disengage when the brake pedal is pressed.")),
 ]
 
-MADS_OUTBACK_DESC = tr("Cruise Main alone cannot start steering on this Outback. " +
-                       "Use Lane Centering, or enable Unified Engagement Mode to start steering when ACC engages.")
+MADS_OUTBACK_DESC = tr("Cruise Main alone cannot start steering on this Outback. Unified Engagement Mode can start steering " +
+                       "with ACC only when EyeSight already reports Lane Centering Ready or Active. If it is off, use Lane Centering separately.")
 MADS_MAIN_CRUISE_BASE_DESC = tr("Note: For vehicles without LFA/LKAS button, disabling this will prevent lateral control engagement.")
 MADS_UNIFIED_ENGAGEMENT_MODE_BASE_DESC = "{engage}<br><h4>{note}</h4>".format(
   engage=tr("Engage lateral and longitudinal control with cruise control engagement."),
@@ -145,7 +145,7 @@ class MadsSettingsLayout(Widget):
           # Restore the saved preference when the detected vehicle changes.
           toggle.action_item.set_state(ui_state.params.get_bool(param))
         toggle.action_item.set_enabled(not blocked)
-        toggle.set_description(MADS_OUTBACK_DESC if blocked else description)
+        toggle.set_description(MADS_OUTBACK_DESC if directional else description)
 
       self._steering_mode.action_item.set_enabled(True)
       self._steering_mode.action_item.set_enabled_buttons(None)
