@@ -38,6 +38,41 @@ class TestBrakeMonitor(unittest.TestCase):
   def observe(self, *events):
     return [record for event in events for record in self.monitor.observe(event)]
 
+  def test_speed_frame_order_and_freshness(self):
+    wheel = ("Wheel_Speeds", 1, {"FR": 2.28})
+    pedal = ("Brake_Pedal", 1, {})
+    rows = self.observe(self.batch(0, pedal, wheel, pedal), self.batch(50, pedal), self.batch(51, pedal))
+    samples = [r for r in rows if r["event"] == "speed_sample"]
+    self.assertEqual([r["wheel_age_ms"] for r in samples], [0, 50])
+    self.assertAlmostEqual(samples[0]["delta_mps"], -2.28 / 4 / 3.6)
+    summary = self.monitor.speeds.summary()
+    self.assertEqual((summary["pairs"], summary["missing_wheel"], summary["stale_wheel"]), (2, 1, 1))
+    self.assertEqual((summary["pedal_zero_only"], summary["wheels_zero_only"]), (2, 0))
+
+  def test_speed_statistics(self):
+    rows = self.observe(self.batch(1, ("Wheel_Speeds", 1, {}), ("Brake_Pedal", 1, {}),
+                                   ("Brake_Pedal", 1, {"Speed": 7.2}), ("Brake_Pedal", 1, {"Speed": 9})))
+    summary = self.monitor.speeds.summary()
+    self.assertEqual((summary["pairs"], summary["wheels_zero_only"], summary["over_2_mps"]), (3, 2, 1))
+    self.assertEqual((summary["p50_abs_mps"], summary["p99_abs_mps"]), (2, 2.5))
+    self.assertEqual(summary["mean_delta_mps"], 1.5)
+    self.assertEqual(summary["peak"]["pedal_mps"], 2.5)
+    self.assertEqual(len([r for r in rows if r["event"] == "speed_sample"]), 3)
+
+  def test_speed_invalid_baselines(self):
+    wheel = ("Wheel_Speeds", 1, {})
+    pedal = ("Brake_Pedal", 1, {})
+    bad = self.batch(11, wheel, pedal)
+    for frame in bad.can:
+      frame.dat = b""
+    self.observe(self.batch(10, wheel), bad, self.batch(12, ("Wheel_Speeds", 0, {}), ("Wheel_Speeds", 129, {}), pedal),
+                 self.batch(20, wheel), self.batch(21, valid=False), self.batch(22, pedal),
+                 self.batch(30, wheel), self.batch(29), self.batch(31, pedal))
+    summary = self.monitor.speeds.summary()
+    self.assertEqual((summary["rejected_wheel"], summary["rejected_pedal"]), (1, 1))
+    self.assertEqual((summary["pairs"], summary["missing_wheel"]), (0, 3))
+    self.assertIsNone(summary["p99_abs_mps"])
+
   def test_independent_inputs_and_same_batch_context(self):
     batch = self.batch(100, ("ES_Distance", 1, {"Cruise_EPB": 1}),
                        ("ES_Status", 1, {"Cruise_Hold": 1}), ("CruiseControl", 1, {"Cruise_On": 1}),
@@ -155,3 +190,5 @@ class TestBrakeMonitor(unittest.TestCase):
         main()
       match, = [r for r in map(json.loads, out.getvalue().splitlines()) if r.get("event") == "bookmark_match"]
       self.assertEqual((match["signal"], match["value"], match["offset_ms"]), ("Cruise_Hold", 1, 80))
+      speeds, = [r for r in map(json.loads, out.getvalue().splitlines()) if r.get("event") == "speed_summary"]
+      self.assertEqual(speeds["pairs"], 0)

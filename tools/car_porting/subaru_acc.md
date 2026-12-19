@@ -107,6 +107,19 @@ Replay reads the route twice to merge bookmarks with CAN by device timestamp acr
 
 Across the two December 16 recordings, ACC was active for all 2,216 asserted Cruise_EPB samples. Cruise_Hold was active for 2,199 of them. Fifteen of the exceptions followed hold releases and two were isolated one-frame pulses. These observations do not establish manual parking-brake or Auto Vehicle Hold status. No output from this monitor feeds vehicle control.
 
+### Compare reported speeds
+
+Both commands above automatically compare bus 1 `Brake_Pedal.Speed` (0x139) with the mean of the four `Wheel_Speeds` fields (0x13a). Each accepted pedal frame uses the most recent accepted wheel frame already seen in CAN order, at most 50 ms old. Multiple pedal frames can share a wheel reading. Age uses CAN batch timestamps, so zero age can mean two frames in the same batch.
+
+```bash
+grep '"event": "speed_summary"' replay-brakes.jsonl
+grep '"zero_mismatch": true' replay-brakes.jsonl | grep '"event": "speed_sample"'
+```
+
+`speed_sample` shows both speeds and their difference (pedal message minus wheel mean) in m/s. It prints about once per second while pairs are available, plus every exact-zero disagreement and every absolute difference above 2 m/s. The threshold is for observation only.
+
+`speed_summary` appears at replay completion or live Ctrl-C. Check rejected, missing and stale counts alongside the paired count. Percentiles use all pairs rounded to the nearest mm/s. The peak records the largest absolute difference. Speed bands separate stopped, moving below 2 m/s, 2 to below 20 m/s, and 20 m/s or faster. Absent bands have no observations. Agreement alone cannot establish accuracy or independence since both reports may use the same sensors.
+
 ### Transition timing
 
 Each `brake_transition` reports a change in EPB, hold, driver brake switch, brake pedal nonzero, EyeSight pressure nonzero or all wheels zero. Its `preceding` object gives the latest transition of each other signal within ten seconds, including the new value and elapsed milliseconds. A missing or stale stream loses its timing history. Changes in one CAN batch share a timestamp and their frame order cannot establish causality.

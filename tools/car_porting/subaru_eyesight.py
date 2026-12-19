@@ -258,6 +258,7 @@ def main():
     parser.error(str(exc))
   except KeyboardInterrupt:
     search = None
+  print(json.dumps(brakes.speeds.summary()))
   for record in brakes.summary():
     print(json.dumps(record))
   if search is not None:

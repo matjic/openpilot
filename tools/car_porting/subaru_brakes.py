@@ -6,6 +6,7 @@ from collections import Counter, deque
 from opendbc.can import CANParser
 from opendbc.car import Bus
 from opendbc.car.subaru.values import CAR, DBC, CanBus
+from tools.car_porting.subaru_speeds import SpeedMonitor
 
 MS = 1_000_000
 FRESH_NS = 350 * MS
@@ -76,9 +77,11 @@ class BrakeMonitor:
   def __init__(self):
     self.counts = Counter()
     self.intervals = {}
+    self.speeds = SpeedMonitor()
     self.reset()
 
   def reset(self):
+    self.speeds.reset()
     self.parsers = {bus: CANParser(DBC[CAR.SUBARU_OUTBACK][Bus.pt],
                                    [(name, float("nan")) for (b, _), (name, _) in STREAMS.items() if b == bus], bus)
                     for bus in (CanBus.main, CanBus.alt, CanBus.camera)}
@@ -153,11 +156,13 @@ class BrakeMonitor:
       parser = self.parsers[frame.src]
       if len(frame.dat) != 8 or not parser.update([(now, [(frame.address, frame.dat, frame.src)])]):
         self.counts["rejected"] += 1
+        self.speeds.reject(name)
         self.samples.pop(name, None)
         # Invalidate in frame order, including after a valid change in this batch.
         updates.append((frame.src, name, None, None))
         continue
       self.counts[name] += 1
+      yield from self.speeds.observe(now, name, parser.vl[name])
       values = decode(name, signals, parser.vl[name])
       if name == "ES_Distance":
         asserted += values["Cruise_EPB"]
