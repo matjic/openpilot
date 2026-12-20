@@ -10,6 +10,20 @@ The recordings cover 29 full-rate segments from obmon 7448a370e. ICBM was unavai
 - Both speed fields showed the same 34 changes in order, including resets. On all 19 taps that changed speed while engaged outside HOLD, ES_DashStatus changed in the same CAN batch that the corresponding ES_Distance switch flag cleared. Cruise_Status followed by a median 30 ms. On all five one-mph steps during two long presses, Cruise_Status led instead. Message periods and batching limit timing precision. Neither field consistently leads.
 - The manual switches were visible on CAN. The recorded obmon carState lacked the standard cruise button events that normally pause ICBM during driver input. This finding applies to the recorded build. The separate obnew branch includes additional button decoding.
 
+## December 20 follow-up
+
+Use the directory containing all 38 original segment folders. The default capture remains December 16.
+
+```sh
+export OUTBACK_OBNEW="$HOME/subaru/rlogs/REPLACE_WITH_DEC20_ROUTE"
+python -m outback_icbm_replay.validation "$OUTBACK_OBNEW" --capture dec20
+python -m unittest outback_icbm_replay.test_validation.TestValidation.test_december20_windows
+```
+
+The observer suppressed proposals at all 48 manual edges. Of 27 inactive inputs, nine coincided with engagement. Two inputs during HOLD coincided with exit. The tap model matched both recorded target sequences in all 19 active windows. Mean absolute timing errors were 18.01 ms for status and 31.02 ms for the dash. The replay uses carState from 50 ms before each button report. The separate [CAN analyzer](../tools/car_porting/subaru_acc.md) pairs each button with the earlier EyeSight request. Both methods give the same group counts.
+
+In 15 synthetic intermediate-goal comparisons, the generic tap model produced 690 direction reversals and settled in zero cases. The guarded tap model avoided reversals and remained short of all 15 goals. The selective model reached all 15 by assuming sustained inputs. No sustained input was observed on December 20. These comparisons do not demonstrate external command acceptance.
+
 ## Controller experiment
 
 The replay uses the generic controller with a private in-memory configuration and synthetic planner targets. It replays recorded speeds and the last recorded controls at or before each state sample. Each window starts with up to one second of history. Future recorded speeds never depend on the simulated decisions. The test checks feedback handling, not prediction or command acceptance.

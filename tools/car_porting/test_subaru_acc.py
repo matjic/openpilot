@@ -56,6 +56,37 @@ class TestSubaruACC(unittest.TestCase):
       self.assertEqual(press["status_per_dash_unit"], 2)
       self.assertEqual(press["engaged"], 1)
 
+  def test_status_changes_between_request_and_switch(self):
+    records = self.records([
+      self.event(0, ("Cruise_Buttons", {}), ("ES_Distance", {}), ("Cruise_Status", {"Cruise_Set_Speed": 38}),
+                 ("ES_DashStatus", {"Cruise_Set_Speed": 38, "Cruise_State": 2})),
+      self.event(100, ("ES_Distance", {"Cruise_Set": 1})),
+      self.event(130, ("Cruise_Status", {"Cruise_Set_Speed": 44, "Cruise_Activated": 1})),
+      self.event(140, ("Cruise_Buttons", {"Set": 1})),
+      self.event(200, ("Cruise_Buttons", {})),
+      self.event(210, ("Cruise_Buttons", {"Set": 1})),
+    ])
+    first, second = [r for r in records if r["kind"] == "press"]
+    self.assertEqual(first["distance_ms"], -40)
+    self.assertEqual(first["pre_input"], {"time_ns": 100 * MS, "engaged": 0, "dash_state": 2,
+                                         "speeds": {"Cruise_Status": 38, "ES_DashStatus": 38}})
+    self.assertEqual((first["engaged"], first["before"]["Cruise_Status"]), (1, 44))
+    self.assertNotIn("distance_ms", second)
+    self.assertEqual(second["pre_input"]["time_ns"], second["time_ns"])
+
+  def test_unpaired_request(self):
+    for intervening, delay in (({}, 101), ({"Cruise_Set": 0}, 50), ({"Cruise_Resume": 1}, 50),
+                               ({"Cruise_Cancel": 1, "Cruise_Set": 1}, 50)):
+      with self.subTest(intervening=intervening, delay=delay):
+        events = [self.event(0, ("Cruise_Buttons", {}), ("ES_Distance", {})),
+                  self.event(100, ("ES_Distance", {"Cruise_Set": 1}))]
+        if intervening:
+          events.append(self.event(130, ("ES_Distance", intervening)))
+        events.append(self.event(100 + delay, ("Cruise_Buttons", {"Set": 1})))
+        press, = self.records(events)
+        self.assertNotIn("distance_ms", press)
+        self.assertEqual(press["pre_input"]["time_ns"], press["time_ns"])
+
   def test_hold_and_unmatched(self):
     records = self.records([
       self.event(0, ("Cruise_Buttons", {}), ("ES_DashStatus", {"Cruise_Set_Speed": 60})),

@@ -68,8 +68,14 @@ If a message is missing, check the route and bus coverage before interpreting an
   A missing release produces `incomplete`.
 - **before**, **after** and **delta** use each DBC signal's native numbers. `status_per_dash_unit` divides
   the status change by the nonzero dashboard change. Compare many clean examples before assigning units.
-  `distance_ms` measures the first matching ES_Distance rising edge. `first_change_ms` measures each speed
+  `distance_ms` is signed. A negative value means the matching ES_Distance request rose before the button
+  report. The analyzer pairs a still-active request once, up to 100 ms early, or a rising edge while the
+  button is down. This window is an analysis choice. `first_change_ms` measures each speed
   field's first change relative to the button edge. Missing fields mean no such transition was observed.
+- **pre_input** captures engagement, dashboard cruise state and both targets just before the earlier paired
+  edge, falling back to the button edge. Use this to distinguish re-engagement from an active adjustment.
+  The top-level `engaged` and `before` retain the button-time observations. A speed change between the
+  request and switch reports can still appear as `unmatched_speed` under the button-based window.
 - **unmatched_speed** flags a change outside a press and its post-release window (`--window-ms 750` by default).
   A new press ends the previous window. A missing button stream can make all changes appear unmatched.
 - **gap** marks a missing segment, invalid CAN batch, timestamp reversal or more than one second without an

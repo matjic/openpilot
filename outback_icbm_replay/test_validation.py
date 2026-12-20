@@ -44,6 +44,19 @@ class TestValidation(unittest.TestCase):
     self.assertEqual(row["excluded"], ["invalid_feedback"])
     self.assertEqual(summarize([row])["timing"]["ES_DashStatus"], {"changes": 0, "mae_ms": None})
 
+  @unittest.skipUnless(os.getenv("OUTBACK_OBNEW"), "Set OUTBACK_OBNEW to the December 20 capture")
+  def test_december20_windows(self):
+    rows = [compare(w) for w in windows(Path(os.environ["OUTBACK_OBNEW"]), "dec20")]
+    stats = summarize(rows)
+    self.assertEqual(stats["categories"], {"active": 19, "inactive": 27, "hold": 2})
+    self.assertEqual(stats["observations"], {"manual_suppressed": 48, "hold_exit": 2, "engagement": 9})
+    self.assertEqual(stats["sequence_matches"], 19)
+    intermediate = stats["strategies"]["intermediate"]
+    self.assertEqual(intermediate["generic"]["runs"], 15)
+    self.assertEqual(intermediate["generic"]["settled"], 0)
+    self.assertGreater(intermediate["generic"]["reversals"], 0)
+    self.assertEqual(intermediate["guarded"]["reversals"], 0)
+
   @unittest.skipUnless(os.getenv("OUTBACK_OBMON"), "Set OUTBACK_OBMON to the December 16 captures")
   def test_december_windows(self):
     rows = [compare(w) for w in windows(Path(os.environ["OUTBACK_OBMON"]))]

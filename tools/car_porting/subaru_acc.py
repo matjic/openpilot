@@ -13,6 +13,7 @@ from tools.car_porting.subaru_eyesight import recorded_events
 
 MS = 1_000_000
 MAX_GAP = 1000 * MS
+REQUEST_LEAD = 100 * MS  # Offline association only, not a vehicle timeout.
 MESSAGES = {
   (CanBus.alt, 0x146): ("Cruise_Buttons", ("Set", "Resume", "Main")),
   (CanBus.alt, 0x221): ("ES_Distance", ("Cruise_Set", "Cruise_Resume", "Cruise_Cancel")),
@@ -96,16 +97,24 @@ def summarize(press):
   return result
 
 
+def input_snapshot(now, state):
+  return {"time_ns": now, "engaged": state.get("Cruise_Status", {}).get("Cruise_Activated"),
+          "dash_state": state.get("ES_DashStatus", {}).get("Cruise_State"),
+          "speeds": {s: state.get(s, {}).get("Cruise_Set_Speed") for s in SPEEDS}}
+
+
 def analyze(stream, hold_ms=500, window_ms=750):
   """Associate changes with observed switch edges, without inferring causality."""
   state = {}
   press = None
+  pending = None
   for now, name, values in stream:
     if press and (name == "gap" or (press["release_ns"] is not None and now > press["release_ns"] + window_ms * MS)):
       yield summarize(press)
       press = None
     if name == "gap":
       state.clear()
+      pending = None
       yield {"kind": "gap", "time_ns": now}
       continue
 
@@ -113,6 +122,8 @@ def analyze(stream, hold_ms=500, window_ms=750):
     state[name] = values
     yield {"kind": "signal", "time_ns": now, "message": name, "values": values}
     if name == "Cruise_Buttons":
+      if values["Main"] or (values["Set"] and values["Resume"]):
+        pending = None
       if press and not values[press["button"]] and press["release_ns"] is None:
         press["release_ns"] = now
         press["duration_ms"] = (now - press["time_ns"]) / MS
@@ -122,14 +133,28 @@ def analyze(stream, hold_ms=500, window_ms=750):
           continue
         if press:
           yield summarize(press)
-        before = {s: state.get(s, {}).get("Cruise_Set_Speed") for s in SPEEDS}
+        # Keep the original button-time fields for replay consumers. Status can
+        # change between the EyeSight request and the corresponding switch report.
+        snapshot = input_snapshot(now, state)
+        before = snapshot["speeds"]
+        early = pending and pending[0] == button and 0 < now - pending[1]["time_ns"] <= REQUEST_LEAD
+        pre_input = pending[1] if early else snapshot
+        pending = None
         press = {"kind": "press", "time_ns": now, "button": button, "release_ns": None, "type": "incomplete",
-                 "engaged": state.get("Cruise_Status", {}).get("Cruise_Activated"),
+                 "engaged": snapshot["engaged"], "pre_input": pre_input,
                  "before": before, "after": before.copy(), "first_change_ms": {}}
-    elif name == "ES_Distance" and press and old:
-      flag = "Cruise_" + press["button"]
-      if values[flag] and not old[flag]:
-        press.setdefault("distance_ms", (now - press["time_ns"]) / MS)
+        if early:
+          press["distance_ms"] = (pre_input["time_ns"] - now) / MS
+    elif name == "ES_Distance":
+      pending = None
+      buttons = state.get("Cruise_Buttons", {})
+      if old and not values["Cruise_Cancel"] and bool(values["Cruise_Set"]) != bool(values["Cruise_Resume"]):
+        button = "Set" if values["Cruise_Set"] else "Resume"
+        if not old["Cruise_" + button]:
+          if press and press["button"] == button and press["release_ns"] is None:
+            press.setdefault("distance_ms", (now - press["time_ns"]) / MS)
+          elif buttons and not any(buttons.values()):
+            pending = button, input_snapshot(now, state)
     elif name in SPEEDS:
       speed = values["Cruise_Set_Speed"]
       if press:

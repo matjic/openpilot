@@ -1,4 +1,4 @@
-"""Offline comparison for the two December 16 Outback captures (mph)."""
+"""Offline comparison for the December 16 and December 20 Outback captures (mph)."""
 import argparse
 import json
 import math
@@ -16,7 +16,15 @@ from outback_icbm_replay.simulation import FIRST, HOLD_LAG, REPEAT, TAP_LAG, sim
 ROUTES = ("00000000--14a0789a18", "00000001--d02f5932ef")
 
 
-def windows(root):
+def windows(root, capture="dec16"):
+  if capture == "dec20":
+    files = segments([root])
+    if [index for index, _ in files] != list(range(38)):
+      raise ValueError("Expected all 38 numbered segments for December 20")
+    yield from _route_windows(files[0][1].parent.name.rpartition("--")[0], files)
+    return
+  if capture != "dec16":
+    raise ValueError("Unknown capture")
   for route, count in zip(ROUTES, (14, 15), strict=True):
     files = segments(root.glob(f"{route}--*"))
     if [index for index, _ in files] != list(range(count)):
@@ -181,7 +189,9 @@ def summarize(rows):
 if __name__ == "__main__":
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("root", type=Path)
-  rows = [compare(w) for w in windows(parser.parse_args().root)]
+  parser.add_argument("--capture", choices=("dec16", "dec20"), default="dec16")
+  args = parser.parse_args()
+  rows = [compare(w) for w in windows(args.root, args.capture)]
   for row in rows:
     print(json.dumps(row, allow_nan=False))
   print(json.dumps(summarize(rows)), file=sys.stderr)
