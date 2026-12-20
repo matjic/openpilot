@@ -192,6 +192,7 @@ class TestSpeedLimitResolverValidation(OpenpilotTestCase):
   def test_excluded_map_expiry_preserves_last_car_limit(self, resolver_class, mocker):
     resolver = resolver_class()
     resolver.policy = Policy.car_state_only
+    resolver.frame = 1  # Keep the selected policy through the simulated updates.
     sm = setup_sm_mock(mocker)
     sm["carStateSP"].speedLimit = 20.
     sm["liveMapDataSP"].speedLimit = 15.
