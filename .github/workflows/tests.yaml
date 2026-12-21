@@ -152,6 +152,7 @@ jobs:
         # The normalized replay fixture is tracked. Raw captures are optional for local runs.
         env -u OUTBACK_OBMON tools/op.sh test \
           outback_icbm_replay tools/car_porting/test_subaru_*.py \
+          openpilot/sunnypilot/selfdrive/car/test_outback_*.py \
           opendbc.car.subaru.tests.test_outback \
           opendbc.car.subaru.tests.test_subaru_icbm \
           opendbc.car.subaru.tests.test_subaru_hud \
