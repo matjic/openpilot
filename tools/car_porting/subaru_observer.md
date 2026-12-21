@@ -46,3 +46,43 @@ elapsed time or physical presses. Check the original CAN and control messages fo
   differ from the resolver's accepted value. `limit_car` is the port's reported speed limit. This
   Subaru port currently supplies no verified factory posted limit. Use the separate
   [cluster label comparison](subaru_outback_field_tests.md) to test possible encodings.
+
+## Parked media and phone button test
+
+Run from the Mac at the repository root with the comma awake, ignition on, vehicle in Park and
+sunnypilot recording. Replace HOST with the comma's SSH address. The script runs from stdin once.
+It subscribes only to CAN and needs no installation or restart. Prompts appear on the Mac.
+
+```sh
+ssh comma@HOST 'cd /data/openpilot && python3 -u -' < tools/car_porting/subaru_media_buttons.py > ~/subaru/media-buttons.json
+```
+
+Keep other controls still. After five quiet seconds, tap and release each requested button within
+two seconds. Each prompt is followed by a one-second rest. The full sequence takes about 77 seconds.
+For a subset, append `--buttons pick-up hang-up voice` after `python3 -u -` inside the quotes.
+Use only buttons present on the wheel. Repeat with a different order to check reproducibility.
+
+The JSON includes device monotonic prompt times for alignment with rlogs. Each edge candidate
+changed in two or three of that button's three windows, with no changes in quiet windows.
+Bit 0 is the least significant bit of byte 0. A frame_presence candidate appeared in all three
+windows and no quiet windows. Lower other_hits means fewer matching windows for other buttons.
+Prioritize repeatable three-of-three matches. Shared encodings, infotainment responses and random
+traffic can all correlate. An empty result can miss signals due to timing, background changes or
+gateway filtering. No result by itself establishes button identity or absence.
+
+### Offline video option
+
+Save [Outback-buttons.mp4](Outback-buttons.mp4) to the phone. Play once at normal speed while parked with the comma
+recording. Use the phone speaker and screen so the car's media controls won't skip the video.
+Swipe left on the comma road view at each amber prompt (5 and 82 seconds). Tap the named
+wheel control once per green prompt. Don't pause. Leave a few seconds of logging after the end.
+
+After copying the full route, run in the project environment
+
+```sh
+PYTHONPATH=opendbc_repo python3 -m tools.car_porting.subaru_media_buttons --rlog "$dest" > ~/subaru/media-buttons.json
+```
+
+The analyzer expects a single consecutive bookmark pair 77 seconds apart within one second.
+The first swipe release is assumed to follow the cue by 700 ms. Vary --delay-ms when checking
+sensitivity to reaction time. The second marker checks elapsed time only.
