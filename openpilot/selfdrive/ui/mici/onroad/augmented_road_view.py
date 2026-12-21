@@ -18,6 +18,8 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, M
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
+from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.selfdrive.car.outback_swipe import SwipePreview, preview_label
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
@@ -178,6 +180,12 @@ class AugmentedRoadView(CameraView):
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
+    self._swipe = SwipePreview()
+    self._preview_until = 0.
+    self._preview_enabled = False
+    self._preview_consumed = False
+    self._preview_label = UnifiedLabel("", 26, FontWeight.MEDIUM, alignment=TextAlignment.CENTER,
+                                       alignment_vertical=TextAlignmentVertical.MIDDLE, wrap_text=False)
 
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
@@ -218,14 +226,32 @@ class AugmentedRoadView(CameraView):
       self._offroad_label.set_font_size(46)
       self._offroad_sublabel.set_text("to use sunnypilot")
 
+  def _handle_mouse_event(self, mouse_event: MouseEvent):
+    self._preview_consumed = False
+    if not self._preview_enabled or any(e.slot != 0 and e.left_down for e in gui_app.mouse_events):
+      self._swipe.start = None
+      return
+    step = self._swipe.update(mouse_event)
+    if step:
+      self._preview_consumed = True
+      sm = ui_state.sm
+      cs = sm["carState"] if sm.all_checks(["carState"]) and ui_state.received_since_started("carState") else None
+      label = preview_label(step, cs, ui_state.is_metric)
+      self._preview_label.set_text(label)
+      self._preview_until = rl.get_time() + 1.2
+      cloudlog.info(f"outback_swipe_preview {label}")
+
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered
-    if not self._bookmark_icon.interacting():
+    if not self._bookmark_icon.interacting() and not self._preview_consumed:
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
+    self._preview_enabled = False
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
+      self._swipe.start = None
+      self._preview_until = 0.
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
       self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
       self._hud_renderer.set_wheel_critical_icon(False)
@@ -297,6 +323,14 @@ class AugmentedRoadView(CameraView):
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
 
     self._bookmark_icon.render(self.rect)
+    self._preview_enabled = alert_to_render is None and ui_state.CP is not None and ui_state.CP.carFingerprint == "SUBARU_OUTBACK"
+    if not self._preview_enabled:
+      self._swipe.start = None
+      self._preview_until = 0.
+    elif rl.get_time() < self._preview_until:
+      banner = rl.Rectangle(rect.x + (rect.width - 390) / 2, rect.y + rect.height - 62, 390, 46)
+      rl.draw_rectangle_rounded(banner, 0.4, 8, rl.Color(12, 28, 42, 235))
+      self._preview_label.render(banner)
 
   def _render_offroad_text(self, rect: rl.Rectangle):
     rect = rl.Rectangle(rect.x + 8, rect.y + 8, rect.width - 16, rect.height - 16)
