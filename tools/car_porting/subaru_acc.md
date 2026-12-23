@@ -36,7 +36,38 @@ for n in 7 8 9 10 11 12; do
 done
 ```
 
-## Analyze locally
+## Audit touchscreen swipes
+
+Copy the completed full-rate segments as above, including a segment on either side of each swipe when available.
+Use the same sunnypilot checkout and Python environment as the recording. Run from the repository root on the Mac.
+
+```bash
+.venv/bin/python -m tools.car_porting.subaru_swipes --rlog "$dest"
+.venv/bin/python -m tools.car_porting.subaru_swipes --rlog "$dest" --json > "$dest/swipes.jsonl"
+```
+
+The summary groups previews, published requests, card decisions and Subaru controller events by the monotonic
+release timestamp in nanoseconds. JSON includes the full trace, reasons, payloads, counters and per-source target
+changes. The analyzer compares generated frames with bus 1 `sendcan` and matching Panda returns or rejections
+within 150 ms of the controller's CAN reference. A return records queue submission only.
+
+The offline observation window starts at the assertion's `sendcan` timestamp and lasts 750 ms, shorter than
+the 800 ms assertion cooldown. Targets use factory cluster units. Latency measures when the slower of the
+two factory reports first reached the prediction. These are observed associations. They cannot prove ECU
+acceptance, physical delivery or that a swipe caused the change.
+
+| Result | Interpretation |
+|---|---|
+| MATCH | The assertion and neutral release have matching returns and confirmed host cleanup. Both targets changed once to the prediction. |
+| NO_CHANGE / MISMATCH | Neither target changed, or the observed targets differed from the prediction. |
+| INCONCLUSIVE | Inspect flags for interruptions, multiple changes, missing data, CANCEL, or unconfirmed frames. |
+| PREVIEW_ONLY / REJECTED / DISCARDED | The gesture stopped before publication, during validation or queueing, or before assertion. |
+| UNATTRIBUTED_ASSERTION | A SET or RES send lacks a matching controller trace. Check for missing segments or older software. |
+
+Gaps in segment numbering split the analysis. Older recordings without the structured events cannot provide
+full request attribution. Keep the original rlogs and JSON reports private.
+
+## Analyze physical buttons locally
 
 From the repository root in the sunnypilot Python environment, run the following commands.
 The environment needs the checked-out opendbc package, pycapnp and zstandard.

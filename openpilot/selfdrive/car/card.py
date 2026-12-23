@@ -316,14 +316,19 @@ class Car:
       decision = self.outback_swipe.update(now_nanos, CS, self.sm['carControl'], request,
                                            car_control_ready=car_control_ready, initialized=initialized)
       if decision.direction is not None:
+        request_id = request.request_id if request is not None else 0
         queued = False
+        reason = "passive" if self.CP.passive else "not_ready"
         if not self.CP.passive and initialized and car_control_ready:
           request_outback_swipe = getattr(self.CI.CC, "request_outback_swipe", None)
+          reason = "controller_unavailable"
           if request_outback_swipe is not None:
-            queued = request_outback_swipe(decision.direction, now_nanos)
-        cloudlog.info(f"outback_swipe_accept direction={decision.direction} queued={int(queued)}")
-      elif decision.reasons:
-        cloudlog.info(f"outback_swipe_reject reasons={','.join(decision.reasons)}")
+            queued = request_outback_swipe(decision.direction, now_nanos, request_id=request_id)
+            reason = "controller_rejected"
+        cloudlog.event("outback_swipe", stage="accepted", request_id=request_id, direction=decision.direction,
+                       queued=queued, reason=None if queued else reason)
+      elif request is not None and decision.reasons:
+        cloudlog.event("outback_swipe", stage="rejected", request_id=request.request_id, reasons=decision.reasons)
       if not car_control_ready:
         discard_unapplied = getattr(self.CI.CC, "discard_unapplied_outback_swipe", None)
         if discard_unapplied is not None:

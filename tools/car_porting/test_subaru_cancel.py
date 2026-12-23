@@ -3,15 +3,17 @@ import unittest
 
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.interface import CarInterface
-from opendbc.car.subaru.values import CAR
+from opendbc.car.subaru.values import CAR, SubaruSafetyFlags
 
 
-def replay(stock, ticks):
+def replay(stock, ticks, *, swipe_enabled):
   """Feed recorded bus 1 samples through the real parser and controller. No CAN device required."""
   fp = gen_empty_fingerprint()
   fp[1][0x146] = 8
   model = CAR.SUBARU_OUTBACK
   cp = CarInterface.get_params(model, fp, [], False, False, False)
+  if not swipe_enabled:
+    cp.safetyConfigs[0].safetyParam &= ~int(SubaruSafetyFlags.OUTBACK_SWIPE)
   sp = CarInterface.get_params_sp(cp, model, fp, [], False, False, False)
   ci = CarInterface(cp, sp)
   ci.CS.update(ci.can_parsers)
@@ -47,7 +49,9 @@ class TestSubaruCancel(unittest.TestCase):
   def check_window(self, stock, times, expected, acc_off, before):
     # Characterize current timing. Holding the recorded ACC transition fixed is
     # useful for counting opportunities only, never for predicting ECU response.
-    frames = list(replay(stock, [(t, True) for t in times]))
+    ticks = [(t, True) for t in times]
+    # The recorded windows predate swipe activation. Preserve those exact fixtures.
+    frames = list(replay(stock, ticks, swipe_enabled=False))
     self.assertEqual(frames, [[payload] for payload in expected])
     retained = list(filter_repeats(times, frames))
     self.assertEqual([t for t, _ in retained if t < acc_off], before)
@@ -55,6 +59,17 @@ class TestSubaruCancel(unittest.TestCase):
     for t, counter in retained:
       following = next(payload for ts, payload in stock if ts > t)
       self.assertEqual(bytes.fromhex(following)[1] & 15, counter)
+
+    # The production sender advances the host counter even between two stock samples.
+    # Check every byte against the historical frame with its counter and checksum adjusted.
+    live = list(replay(stock, ticks, swipe_enabled=True))
+    first = bytes.fromhex(expected[0])[1] & 15
+    for i, payload in enumerate(expected):
+      data = bytearray.fromhex(payload)
+      counter = (first + i) % 16
+      data[0] = (data[0] + counter - (data[1] & 15)) % 256
+      data[1] = (data[1] & 0xf0) | counter
+      self.assertEqual(live[i], [data.hex()])
 
   def test_dec20(self):
     stock = [(-52038, "1f1f282393ff0000"), (-2388, "1410282397ff0000"),
@@ -71,6 +86,8 @@ class TestSubaruCancel(unittest.TestCase):
   def test_wrap_release_and_repress_with_delayed_stock(self):
     stock = [(-1000, "1f1f282393ff0000"), (90000, "1410282397ff0000")]
     ticks = [(t, t != 10000) for t in range(0, 100000, 10000)]
-    frames = list(replay(stock, ticks))
+    live = list(replay(stock, ticks, swipe_enabled=True))
+    self.assertEqual([[bytes.fromhex(d)[1] & 15 for d in tick] for tick in live], [[0], []] + [[i] for i in range(1, 9)])
+    frames = list(replay(stock, ticks, swipe_enabled=False))
     self.assertEqual([[bytes.fromhex(d)[1] & 15 for d in tick] for tick in frames], [[0], []] + [[0]] * 7 + [[1]])
     self.assertEqual(list(filter_repeats([t for t, _ in ticks], frames)), [(0, 0), (20000, 0), (90000, 1)])

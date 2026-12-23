@@ -73,7 +73,8 @@ class CardController:
     self.directions = []
     self.discards = 0
 
-  def request_outback_swipe(self, direction, now_ns):
+  def request_outback_swipe(self, direction, now_ns, *, request_id):
+    self.request_id = request_id
     self.directions.append(direction)
     self.requests.append((direction, now_ns))
     return True
@@ -731,6 +732,7 @@ class TestOutbackHandoff(unittest.TestCase):
           accepted_now = clock['now_ns']
           self.assertEqual(decisions[-1].direction, 1)
           self.assertEqual(controller.requests, [(1, accepted_now)])
+          self.assertEqual(controller.request_id, emitted_ns)
           self.assertEqual(controller.discards, 0)
 
           # A missing (shorter than SubMaster's 100ms alive tolerance) or invalid

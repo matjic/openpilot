@@ -279,10 +279,11 @@ class AugmentedRoadView(CameraView):
       label = preview_label(step, cs, ui_state.is_metric, cc)
       self._preview_label.set_text(label)
       self._preview_until = rl.get_time() + 1.2
-      cloudlog.info(f"outback_swipe_preview {label}")
-      if self._swipe_blocked or start is None or cc is None or not outback_swipe_enabled(ui_state.CP):
-        return
-      request = make_preview_request(step, cs, ui_state.is_metric, int(mouse_event.t * 1e9), cc, started_ns=int(start.t * 1e9))
+      emitted_ns = int(mouse_event.t * 1e9)
+      request = None
+      if not self._swipe_blocked and start is not None and cc is not None and outback_swipe_enabled(ui_state.CP):
+        request = make_preview_request(step, cs, ui_state.is_metric, emitted_ns, cc, started_ns=int(start.t * 1e9))
+      cloudlog.event("outback_swipe", stage="preview", request_id=emitted_ns, direction=step, label=label, blocked=request is None)
       if request is None:
         return
       msg = messaging.new_message(REQUEST_SERVICE)

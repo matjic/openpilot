@@ -146,7 +146,7 @@ class TestOutbackSwipePublisher(OpenpilotTestCase):
               patch.object(gui_app, "_mouse_events", []),
               patch.object(augmented_road_view.rl, "get_time", return_value=20.0),
               patch.object(augmented_road_view, "make_preview_request") as make_request,
-              patch.object(augmented_road_view.cloudlog, "info") as log_info,
+              patch.object(augmented_road_view.cloudlog, "event") as trace,
             ):
               view._handle_mouse_event(event)
 
@@ -155,7 +155,7 @@ class TestOutbackSwipePublisher(OpenpilotTestCase):
             make_request.assert_not_called()
             label = view._preview_label.set_text.call_args.args[0]
             assert "Preview UP" in label
-            log_info.assert_called_once_with(f"outback_swipe_preview {label}")
+            trace.assert_called_once_with("outback_swipe", stage="preview", request_id=emitted_ns, direction=1, label=label, blocked=True)
 
   def test_valid_car_control_publishes_original_timestamp(self):
     emitted_ns = 12_345_678_901
@@ -412,7 +412,7 @@ class TestOutbackSwipePublisher(OpenpilotTestCase):
           patch.object(gui_app, "_mouse_events", []),
           patch.object(view, "_touch_valid", return_value=True),
           patch.object(augmented_road_view.rl, "get_time", return_value=99.0),
-          patch.object(augmented_road_view.cloudlog, "info") as log_info,
+          patch.object(augmented_road_view.cloudlog, "event") as trace,
         ):
           view._handle_mouse_event(down)
           view._handle_mouse_event(move)
@@ -433,4 +433,4 @@ class TestOutbackSwipePublisher(OpenpilotTestCase):
         assert view._preview_label.set_text.call_args.args[0] == "Request sent · UP"
         label = view._preview_label.set_text.call_args_list[-2].args[0]
         assert label == "Preview UP · 30 to 35 mph"
-        log_info.assert_called_once_with(f"outback_swipe_preview {label}")
+        trace.assert_called_once_with("outback_swipe", stage="preview", request_id=emitted_ns, direction=1, label=label, blocked=False)
