@@ -165,6 +165,10 @@ class GuiScrollPanel2:
 
     elif self._state == ScrollState.PRESSED:
       initial_click_pos = self._get_mouse_pos(cast(MouseEvent, self._initial_click_event))
+      # A disappearing touch can report the origin or a negative position.
+      if (mouse_event.left_released and (mouse_event.pos == (0, 0) or min(mouse_event.pos) < 0) and
+          self._previous_mouse_event is not None and self._previous_mouse_event.left_down):
+        mouse_pos = self._get_mouse_pos(self._previous_mouse_event)
       diff = abs(mouse_pos - initial_click_pos)
       if mouse_event.left_released:
         # Special handling for down and up clicks across two frames

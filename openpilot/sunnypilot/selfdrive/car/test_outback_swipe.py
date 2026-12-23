@@ -54,7 +54,9 @@ class TestSwipePreview(unittest.TestCase):
   def vehicle_state():
     cruise = SimpleNamespace(enabled=True, available=True, standstill=False, nonAdaptive=False, speedCluster=30 * CV.MPH_TO_MS,
                              speedClusterMetric=False)
-    return SimpleNamespace(cruiseState=cruise, canValid=True, canTimeout=False, standstill=False, vEgo=12., buttonEvents=[], brakeHoldActive=False,
+    return SimpleNamespace(cruiseState=cruise, canValid=True, canTimeNs=1, outbackDriverInputsTsNanos=1,
+                           esDistanceTsNanos=1, cruiseControlTsNanos=1, esDashStatusTsNanos=1,
+                           outbackSwipeInterrupted=False, canTimeout=False, standstill=False, vEgo=12., buttonEvents=[], brakeHoldActive=False,
                            parkingBrake=False, brakePressed=False, gasPressed=False, accFaulted=False)
 
   def test_labels(self):
@@ -82,20 +84,20 @@ class TestSwipePreview(unittest.TestCase):
     cs = self.vehicle_state()
     cs.buttonEvents = [SimpleNamespace(type="lkas", pressed=True), SimpleNamespace(type="cancel", pressed=True)]
     self.assertIn("30 to 35 mph", preview_label(1, cs, False))
-    self.assertIsNotNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control()))
+    self.assertIsNotNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control(), started_ns=1_100_000_000))
     for button in ("mainCruise", "setCruise", "resumeCruise"):
       for pressed in (True, False):
         with self.subTest(button=button, pressed=pressed):
           cs.buttonEvents = [SimpleNamespace(type=button, pressed=pressed)]
           self.assertIn("blocked", preview_label(1, cs, False))
-          self.assertIsNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control()))
+          self.assertIsNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control(), started_ns=1_100_000_000))
 
   def test_transient_gas_and_factory_cancel_block_preview(self):
     cs = self.vehicle_state()
     cs.gasPressedAny = True
     self.assertIn("gas", preview_blockers(1, cs))
     self.assertIn("blocked", preview_label(1, cs, False))
-    self.assertIsNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control()))
+    self.assertIsNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control(), started_ns=1_100_000_000))
 
     cs.gasPressedAny = False
     cs.outbackFactoryCancel = True
@@ -103,14 +105,14 @@ class TestSwipePreview(unittest.TestCase):
     self.assertIn("cancel", reasons)
     self.assertIn("factory_cancel", reasons)
     self.assertIn("blocked", preview_label(1, cs, False))
-    self.assertIsNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control()))
+    self.assertIsNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control(), started_ns=1_100_000_000))
 
   def test_factory_units_drive_preview_and_publication(self):
     cs = self.vehicle_state()
     cs.cruiseState.speedCluster = 30 * CV.KPH_TO_MS
     cs.cruiseState.speedClusterMetric = True
     self.assertIn("19 to 22 mph", preview_label(1, cs, False))
-    self.assertIsNotNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control()))
+    self.assertIsNotNone(make_preview_request(1, cs, False, 1_234_567_890, self.vehicle_control(), started_ns=1_100_000_000))
 
     cs.cruiseState.speedCluster = 60 * CV.MPH_TO_MS
     cs.cruiseState.speedClusterMetric = False
@@ -123,7 +125,7 @@ class TestSwipePreview(unittest.TestCase):
   def test_publication_requires_available_reachable_preview(self):
     release_ns = 1_234_567_890
     valid_cc = self.vehicle_control()
-    request = make_preview_request(1, self.vehicle_state(), False, release_ns, valid_cc)
+    request = make_preview_request(1, self.vehicle_state(), False, release_ns, valid_cc, started_ns=1_100_000_000)
     self.assertIsNotNone(request)
     self.assertEqual(request.emitted_ns, release_ns)
 
@@ -138,7 +140,7 @@ class TestSwipePreview(unittest.TestCase):
                          (1, unavailable, valid_cc), (-1, unreachable, valid_cc),
                          (1, self.vehicle_state(), cancelling)):
       with self.subTest(step=step, cs=cs, cc=cc):
-        self.assertIsNone(make_preview_request(step, cs, False, release_ns, cc))
+        self.assertIsNone(make_preview_request(step, cs, False, release_ns, cc, started_ns=1_100_000_000))
 
   def test_recorded_moving_taps(self):
     # December 20 Outback, active dashboard state 0. Excludes activation, HOLD and sustained presses.

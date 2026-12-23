@@ -3,7 +3,7 @@ import raylib_nb as rl
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.subaru.values import SubaruFlags
+from opendbc.car.subaru.values import SubaruFlags, outback_swipe_enabled
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
@@ -21,7 +21,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.selfdrive.car.outback_swipe import REQUEST_SERVICE, SwipePreview, make_preview_request, preview_label
+from openpilot.sunnypilot.selfdrive.car.outback_swipe import REQUEST_SERVICE, SwipePreview, make_preview_request, preview_label, vehicle_blockers
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
@@ -183,6 +183,7 @@ class AugmentedRoadView(CameraView):
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
     self._swipe = SwipePreview()
+    self._swipe_blocked = False
     self._swipe_pm = messaging.PubMaster([REQUEST_SERVICE])
     self._preview_until = 0.
     self._preview_enabled = False
@@ -215,8 +216,12 @@ class AugmentedRoadView(CameraView):
   def _update_state(self):
     super()._update_state()
 
-    if self._swipe.start is not None and (not self._touch_valid() or any(e.slot != 0 for e in gui_app.mouse_events)):
-      self._swipe.cancel()
+    if self._swipe.start is not None:
+      if not self._touch_valid() or self._secondary_touch():
+        self._preview_consumed = True
+        self._swipe.cancel()
+      elif not self._swipe_blocked:
+        self._swipe_blocked = self._publication_blocked()
 
     # update offroad label
     if ui_state.panda_type == log.PandaState.PandaType.unknown:
@@ -232,25 +237,52 @@ class AugmentedRoadView(CameraView):
       self._offroad_label.set_font_size(46)
       self._offroad_sublabel.set_text("to use sunnypilot")
 
+  @staticmethod
+  def _swipe_inputs():
+    sm = ui_state.sm
+    cs = sm["carState"] if sm.all_checks(["carState"]) and ui_state.received_since_started("carState") else None
+    cc = sm["carControl"] if sm.updated["carControl"] and sm.all_checks(["carControl"]) and ui_state.received_since_started("carControl") else None
+    return cs, cc
+
+  def _publication_blocked(self):
+    if not outback_swipe_enabled(ui_state.CP):
+      return True
+    cs, cc = self._swipe_inputs()
+    return cc is None or bool(vehicle_blockers(cs, cc))
+
+  def _secondary_touch(self):
+    return bool(gui_app.held_touch_slots - {0}) or any(e.slot != 0 for e in gui_app.mouse_events)
+
   def _handle_mouse_event(self, mouse_event: MouseEvent):
-    self._preview_consumed = False
-    if (not self._preview_enabled or not self._touch_valid() or mouse_event.slot != 0 or
-        any(e.slot != 0 for e in gui_app.mouse_events)):
+    if mouse_event.slot == 0 and mouse_event.left_pressed:
+      self._preview_consumed = False
+    if not self._preview_enabled or not self._touch_valid():
       self._swipe.cancel()
       return
+    if mouse_event.slot != 0 or self._secondary_touch():
+      self._preview_consumed = True
+      self._swipe.cancel()
+      return
+    # Keep recognizing blocked swipes so their release cannot become a Home tap.
+    if mouse_event.left_pressed:
+      self._swipe_blocked = self._publication_blocked()
+    elif mouse_event.left_down and self._swipe.start is not None and not self._swipe_blocked:
+      self._swipe_blocked = self._publication_blocked()
+    start = self._swipe.start
+    # Debounce suppresses a request, but a completed drag is never a tap.
+    if start is not None and mouse_event.left_down and abs(mouse_event.pos.y - start.pos.y) >= SwipePreview.MIN_TRAVEL:
+      self._preview_consumed = True
     step = self._swipe.update(mouse_event)
     if step:
       self._preview_consumed = True
-      sm = ui_state.sm
-      cs = sm["carState"] if sm.all_checks(["carState"]) and ui_state.received_since_started("carState") else None
-      cc = sm["carControl"] if sm.updated["carControl"] and sm.all_checks(["carControl"]) and ui_state.received_since_started("carControl") else None
+      cs, cc = self._swipe_inputs()
       label = preview_label(step, cs, ui_state.is_metric, cc)
       self._preview_label.set_text(label)
       self._preview_until = rl.get_time() + 1.2
       cloudlog.info(f"outback_swipe_preview {label}")
-      if cc is None:
+      if self._swipe_blocked or start is None or cc is None or not outback_swipe_enabled(ui_state.CP):
         return
-      request = make_preview_request(step, cs, ui_state.is_metric, int(mouse_event.t * 1e9), cc)
+      request = make_preview_request(step, cs, ui_state.is_metric, int(mouse_event.t * 1e9), cc, started_ns=int(start.t * 1e9))
       if request is None:
         return
       msg = messaging.new_message(REQUEST_SERVICE)
@@ -258,7 +290,9 @@ class AugmentedRoadView(CameraView):
       msg.outbackCruiseRequest.direction = request.direction
       msg.outbackCruiseRequest.requestId = request.request_id
       msg.outbackCruiseRequest.emittedNs = request.emitted_ns
+      msg.outbackCruiseRequest.startedNs = request.started_ns
       self._swipe_pm.send(REQUEST_SERVICE, msg)
+      self._preview_label.set_text("Request sent · " + ("UP" if step > 0 else "DOWN"))
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered

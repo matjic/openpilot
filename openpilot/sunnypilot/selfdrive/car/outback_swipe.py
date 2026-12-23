@@ -7,6 +7,7 @@ import math
 from dataclasses import dataclass
 
 from opendbc.car import structs
+from opendbc.sunnypilot.car.subaru.icbm import SWIPE_FEEDBACK_FRESH_NS, swipe_feedback_fresh
 from openpilot.common.constants import CV
 
 REQUEST_SERVICE = "outbackCruiseRequest"
@@ -37,6 +38,7 @@ class SwipeRequest:
   request_id: int
   emitted_ns: int
   valid: bool = True
+  started_ns: int = 0
 
 
 @dataclass(frozen=True)
@@ -45,14 +47,14 @@ class SwipeDecision:
   reasons: tuple[str, ...] = ()
 
 
-def make_swipe_request(step: int, now_ns: int) -> SwipeRequest | None:
+def make_swipe_request(step: int, now_ns: int, started_ns: int) -> SwipeRequest | None:
   if step not in (-1, 1):
     return None
-  return SwipeRequest(step, now_ns, now_ns)
+  return SwipeRequest(step, now_ns, now_ns, started_ns=started_ns)
 
 
 def parse_swipe_request(msg, valid: bool = True) -> SwipeRequest:
-  return SwipeRequest(int(msg.direction), int(msg.requestId), int(msg.emittedNs), bool(valid))
+  return SwipeRequest(int(msg.direction), int(msg.requestId), int(msg.emittedNs), bool(valid), int(msg.startedNs))
 
 
 def vehicle_blockers(cs, cc=None, wheel_button_down: bool = False) -> tuple[str, ...]:
@@ -61,8 +63,10 @@ def vehicle_blockers(cs, cc=None, wheel_button_down: bool = False) -> tuple[str,
 
   reasons = []
   cruise = cs.cruiseState
-  if not cs.canValid or cs.canTimeout:
+  if not swipe_feedback_fresh(cs):
     reasons.append("invalid_can")
+  if cs.outbackSwipeInterrupted:
+    reasons.append("interrupted")
   if not cruise.enabled or not cruise.available:
     reasons.append("cruise_inactive")
   if getattr(cruise, "nonAdaptive", False):
@@ -93,10 +97,10 @@ def vehicle_blockers(cs, cc=None, wheel_button_down: bool = False) -> tuple[str,
 class SwipeRequestConsumer:
   """Validate and consume at most one UI swipe request per recognized release.
 
-  request_id must strictly increase for the sender session. emitted_ns and now_ns
+  request_id equals the strictly increasing emission timestamp. emitted_ns and now_ns
   use the same host monotonic clock. A new consumer session rejects requests
-  emitted before its first update, and any eligibility interruption rejects
-  requests emitted before the following uninterrupted eligible period. Control
+  started before its first update, and any eligibility interruption rejects
+  gestures started before the following uninterrupted eligible period. Control
   readiness and initialization gate every update, including ticks without a
   request.
   """
@@ -120,6 +124,10 @@ class SwipeRequestConsumer:
       self.eligible_prev = False
       self.last_request_id = None
       self.wheel_buttons_down.clear()
+    elif self.last_ns is not None and now_ns - self.last_ns > SWIPE_FEEDBACK_FRESH_NS:
+      # No continuous observation across a stalled control loop. Keep the
+      # duplicate watermark and held-button history intact.
+      self.eligible_prev = False
     self.last_ns = now_ns
 
     if cs is not None:
@@ -160,6 +168,12 @@ class SwipeRequestConsumer:
     if basic_reasons:
       return SwipeDecision(None, tuple(basic_reasons))
 
+    if request.emitted_ns > now_ns:
+      return SwipeDecision(None, ("future",))
+    if request.request_id != request.emitted_ns:
+      return SwipeDecision(None, ("invalid_id",))
+    if request.started_ns <= 0 or not 60_000_000 <= request.emitted_ns - request.started_ns <= 750_000_000:
+      return SwipeDecision(None, ("invalid_start",))
     if self.last_request_id is not None and request.request_id <= self.last_request_id:
       return SwipeDecision(None, ("duplicate",))
     self.last_request_id = request.request_id
@@ -167,11 +181,9 @@ class SwipeRequestConsumer:
     reasons = []
     if request.emitted_ns < self.started_ns:
       reasons.append("before_start")
-    elif request.emitted_ns > now_ns:
-      reasons.append("future")
     elif now_ns - request.emitted_ns > self.max_age_ns:
       reasons.append("stale")
-    if self.epoch_started_ns is None or request.emitted_ns < self.epoch_started_ns:
+    if self.epoch_started_ns is None or request.started_ns < self.epoch_started_ns:
       reasons.append("before_engagement")
     reasons.extend(blockers)
     if not reasons:
@@ -185,6 +197,8 @@ class SwipeRequestConsumer:
 
 
 class SwipePreview:
+  MIN_TRAVEL = 120
+
   def __init__(self):
     self.start = None
     self.last_y = 0.
@@ -209,7 +223,7 @@ class SwipePreview:
         # Release coordinates can be invalid after the touch disappears.
         dy = self.last_y - y
         self.cancel()
-        if elapsed >= 0.06 and abs(dy) >= 120 and event.t - self.last_preview >= 0.8:
+        if elapsed >= 0.06 and abs(dy) >= self.MIN_TRAVEL and event.t - self.last_preview >= 0.8:
           self.last_preview = event.t
           return 1 if dy < 0 else -1
       elif event.left_down:
@@ -243,16 +257,16 @@ def preview_blockers(step, cs, cc=None) -> tuple[str, ...]:
   return reasons
 
 
-def make_preview_request(step: int, cs, metric: bool, emitted_ns: int, cc=None) -> SwipeRequest | None:
+def make_preview_request(step: int, cs, metric: bool, emitted_ns: int, cc=None, *, started_ns: int) -> SwipeRequest | None:
   # metric selects display units only; factory reachability comes from CarState.
   if cc is None or preview_blockers(step, cs, cc):
     return None
-  return make_swipe_request(step, emitted_ns)
+  return make_swipe_request(step, emitted_ns, started_ns)
 
 
 def preview_label(step, cs, metric, cc=None):
   prefix = "Preview UP" if step > 0 else "Preview DOWN"
-  if cs is None or not cs.canValid or cs.canTimeout:
+  if cs is None or not swipe_feedback_fresh(cs):
     return f"{prefix} · no data"
   reasons = preview_blockers(step, cs, cc)
   if "cruise_inactive" in reasons:

@@ -7,6 +7,7 @@ import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import CAR as SUBARU, outback_swipe_enabled
 
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
@@ -186,7 +187,7 @@ class Car:
     self.params.put("CarParamsSPCache", cp_sp_bytes)
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
 
-    self.outback_swipe = SwipeRequestConsumer() if self.CP.carFingerprint == "SUBARU_OUTBACK" else None
+    self.outback_swipe = SwipeRequestConsumer() if outback_swipe_enabled(self.CP) else None
 
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
 
@@ -216,9 +217,14 @@ class Car:
     # Check for CAN timeout
     if not can_rcv_valid:
       self.can_rcv_cum_timeout_counter += 1
+      if self.CP.carFingerprint == SUBARU.SUBARU_OUTBACK:
+        # No CAN event advanced the parser clock. Invalidate cached swipe feedback.
+        CS.canTimeNs = 0
 
     if can_rcv_valid and _is_replay():
-      self.can_log_mono_time = messaging.log_from_bytes(can_strs[0]).logMonoTime
+      # For swipe replay, use the same batch endpoint as the CAN parsers for
+      # both request age and controller deadlines. Preserve other replay timing.
+      self.can_log_mono_time = can_list[-1 if self.outback_swipe is not None else 0][0]
 
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, self.sm['longitudinalPlanSP'])
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric)

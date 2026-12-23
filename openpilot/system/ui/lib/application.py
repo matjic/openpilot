@@ -135,7 +135,7 @@ class MouseEvent(NamedTuple):
 class MouseState:
   def __init__(self, scale: float = 1.0):
     self._scale = scale
-    self._events: deque[MouseEvent] = deque(maxlen=MOUSE_THREAD_RATE)  # bound event list
+    self._polls: deque[list[MouseEvent]] = deque(maxlen=MOUSE_THREAD_RATE)
     self._prev_mouse_event: list[MouseEvent | None] = [None] * MAX_TOUCH_SLOTS
 
     self._rk = Ratekeeper(MOUSE_THREAD_RATE, print_delay_threshold=None)
@@ -145,8 +145,8 @@ class MouseState:
 
   def get_events(self) -> list[MouseEvent]:
     with self._lock:
-      events = list(self._events)
-      self._events.clear()
+      events = [event for poll in self._polls for event in poll]
+      self._polls.clear()
     return events
 
   def start(self):
@@ -171,6 +171,7 @@ class MouseState:
     #  Polling at 140Hz with time.monotonic() causes timing jitter that makes scroll
     #  velocity oscillate (alternating high/low). Real timestamps would also let us
     #  detect swipe-stop-lift via event gaps instead of the fragile decel heuristic.
+    changes = []
     for slot in range(MAX_TOUCH_SLOTS):
       mouse_pos = rl.get_touch_position(slot)
       x = mouse_pos.x / self._scale if self._scale != 1.0 else mouse_pos.x
@@ -186,9 +187,13 @@ class MouseState:
       # Only add changes
       prev = self._prev_mouse_event[slot]
       if prev is None or ev[:-1] != prev[:-1]:
-        with self._lock:
-          self._events.append(ev)
+        changes.append(ev)
         self._prev_mouse_event[slot] = ev
+
+    # A reader must never see a release before the other slots in this poll.
+    if changes:
+      with self._lock:
+        self._polls.append(changes)
 
 
 class GuiApplication(GuiApplicationExt):
@@ -226,6 +231,7 @@ class GuiApplication(GuiApplicationExt):
 
     self._mouse = MouseState(self._scale)
     self._mouse_events: list[MouseEvent] = []
+    self.held_touch_slots: set[int] = set()
     self._last_mouse_event: MouseEvent = MouseEvent(MousePos(0, 0), 0, False, False, False, 0.0)
 
     self._should_render = True
@@ -569,6 +575,15 @@ class GuiApplication(GuiApplicationExt):
 
     rl.close_window()
 
+  def _track_touch_slots(self):
+    for event in self._mouse_events:
+      if event.left_released or not event.left_down:
+        self.held_touch_slots.discard(event.slot)
+      else:
+        self.held_touch_slots.add(event.slot)
+      if event.slot == 0:
+        self._last_mouse_event = event
+
   @property
   def mouse_events(self) -> list[MouseEvent]:
     return self._mouse_events
@@ -594,10 +609,7 @@ class GuiApplication(GuiApplicationExt):
 
         # Store all mouse events for the current frame
         self._mouse_events = self._mouse.get_events()
-        # ignore additional fingers to avoid jumping
-        for mouse_event in self._mouse_events:
-          if mouse_event.slot == 0:
-            self._last_mouse_event = mouse_event
+        self._track_touch_slots()
 
         # Skip rendering when screen is off
         if not self._should_render:

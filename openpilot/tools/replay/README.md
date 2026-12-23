@@ -67,7 +67,8 @@ Options:
   --qcam                 load qcamera
   --no-hw-decoder        disable HW video decoding
   --no-vipc              do not output video
-  --all                  do output all messages including uiDebug, userBookmark.
+  --all                  do output all messages including bookmarkButton, uiDebug,
+                         userBookmark, outbackCruiseRequest.
                          this may causes issues when used along with UI
 
 Arguments:

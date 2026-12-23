@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from opendbc.car import structs
+from opendbc.car.subaru.values import CAR, SubaruFlags, SubaruSafetyFlags
 from openpilot.cereal import log
 from openpilot.selfdrive.car import card as card_module
 
@@ -67,7 +68,7 @@ class FakeVCruiseHelper:
     pass
 
 
-def make_car():
+def make_car(outback_flags=None):
   cs = structs.CarState(canValid=True, vEgo=15.)
   cs_sp = structs.CarStateSP()
   cp = SimpleNamespace(
@@ -76,6 +77,10 @@ def make_car():
     secOcRequired=False,
     to_bytes=lambda: b"CP",
   )
+  if outback_flags is not None:
+    cp.carFingerprint = CAR.SUBARU_OUTBACK
+    cp.flags = SubaruFlags.HAS_CRUISE_BUTTONS
+    cp.safetyConfigs = [SimpleNamespace(safetyParam=int(outback_flags))]
   sm = FakeSubMaster()
   ci = SimpleNamespace(
     CP=cp,
@@ -101,6 +106,11 @@ def make_car():
 
 
 class TestCardReplay(unittest.TestCase):
+  def test_outback_consumer_requires_swipe_flag(self):
+    flags = SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.OUTBACK_LKAS
+    self.assertIsNone(make_car(flags)[0].outback_swipe)
+    self.assertIsNotNone(make_car(flags | SubaruSafetyFlags.OUTBACK_SWIPE)[0].outback_swipe)
+
   def test_module_import_without_replay_env_uses_later_environment(self):
     spec = importlib.util.spec_from_file_location("card_replay_import_check", card_module.__file__)
     assert spec is not None and spec.loader is not None

@@ -15,8 +15,13 @@ from openpilot.sunnypilot.selfdrive.car.outback_swipe import (REQUEST_MAX_AGE_NS
 MS = 1_000_000
 
 
+def gesture(direction, emitted_ns):
+  return make_swipe_request(direction, emitted_ns, emitted_ns - 70 * MS)
+
+
 def vehicle_state():
-  cs = structs.CarState(canValid=True, vEgo=15.)
+  cs = structs.CarState(canValid=True, canTimeNs=1, outbackDriverInputsTsNanos=1,
+                        esDistanceTsNanos=1, cruiseControlTsNanos=1, esDashStatusTsNanos=1, vEgo=15.)
   cs.cruiseState.enabled = True
   cs.cruiseState.available = True
   cs.cruiseState.speedCluster = 35 * CV.MPH_TO_MS
@@ -88,46 +93,57 @@ class TestOutbackHandoff(unittest.TestCase):
     return self.consumer.update(self.now, self.cs.as_reader(), self.cc.as_reader(), request,
                                car_control_ready=car_control_ready, initialized=initialized)
 
-  def send(self, direction=1, request_id=1, age_ms=10, valid=True, dt_ms=100):
+  def send(self, direction=1, age_ms=10, valid=True, dt_ms=100):
     self.now += dt_ms * MS
-    return self.update(SwipeRequest(direction, request_id, self.now - age_ms * MS, valid))
+    emitted_ns = self.now - age_ms * MS
+    return self.update(SwipeRequest(direction, emitted_ns, emitted_ns, valid, emitted_ns - 70 * MS))
 
   def test_one_intent_per_swipe_and_successive_swipes(self):
-    self.assertIsNone(make_swipe_request(0, self.now))
-    self.assertIsNone(make_swipe_request(2, self.now))
+    self.assertIsNone(gesture(0, self.now))
+    self.assertIsNone(gesture(2, self.now))
     self.update()
     last_id = None
     for direction in (1, -1, 1):
-      request = make_swipe_request(direction, self.now + 10 * MS)
+      request = gesture(direction, self.now + 80 * MS)
       last_id = request.request_id
       self.now += 100 * MS
       decision = self.update(request)
       self.assertEqual((decision.direction, decision.reasons), (direction, ()))
     self.now += 100 * MS
-    duplicate = self.update(SwipeRequest(1, last_id, self.now - MS))
+    duplicate = self.update(gesture(1, last_id))
     self.assertEqual((duplicate.direction, duplicate.reasons), (None, ("duplicate",)))
+
+  def test_invalid_ids_do_not_advance_watermark(self):
+    self.update()
+    self.now += 100 * MS
+    maximum = 2**64 - 1
+    self.assertEqual(self.update(gesture(1, maximum)).reasons, ("future",))
+    self.assertEqual(self.update(SwipeRequest(1, maximum, self.now)).reasons, ("invalid_id",))
+    request = gesture(1, self.now)
+    self.assertEqual(self.update(request).direction, 1)
+    self.assertEqual(self.update(request).reasons, ("duplicate",))
 
   def test_stale_future_and_invalid_requests(self):
     self.update()
     self.now += 700 * MS
-    row = self.update(SwipeRequest(1, 1, self.now - (REQUEST_MAX_AGE_NS // MS + 1) * MS, True))
-    self.assertEqual((row.direction, row.reasons), (None, ("stale",)))
+    row = self.update(gesture(1, self.now - (REQUEST_MAX_AGE_NS // MS + 1) * MS))
+    self.assertEqual((row.direction, row.reasons), (None, ("stale", "before_engagement")))
     self.now += 100 * MS
-    future = self.update(SwipeRequest(1, 2, self.now + 1))
+    future = self.update(gesture(1, self.now + 1))
     self.assertIn("future", future.reasons)
     for field, value, reason in (
       ("direction", 0, "invalid_direction"),
       ("valid", False, "invalid_message"),
       ("request_id", 0, "invalid_id"),
     ):
-      req = SwipeRequest(1, 3, self.now, True)
+      req = gesture(1, self.now)
       args = {"direction": req.direction, "request_id": req.request_id, "emitted_ns": req.emitted_ns, "valid": req.valid}
       args[field] = value
       row = self.consumer.update(self.now, self.cs.as_reader(), self.cc.as_reader(), SwipeRequest(**args))
       self.assertIn(reason, row.reasons)
 
   def test_before_start_and_restart(self):
-    old = SwipeRequest(1, 1, self.now - 10 * MS)
+    old = gesture(1, self.now - 10 * MS)
     row = self.update(old)
     self.assertIn("before_start", row.reasons)
     self.assertIsNone(row.direction)
@@ -135,43 +151,43 @@ class TestOutbackHandoff(unittest.TestCase):
     # A fresh consumer after restart rejects a replayed request from before it started.
     restarted = SwipeRequestConsumer()
     later = self.now + 500 * MS
-    row = restarted.update(later, self.cs.as_reader(), self.cc.as_reader(), SwipeRequest(1, 2, self.now, True))
+    row = restarted.update(later, self.cs.as_reader(), self.cc.as_reader(), gesture(1, self.now))
     self.assertIn("before_start", row.reasons)
     self.assertIsNone(row.direction)
 
   def test_time_regression_resets_session(self):
     self.update()
-    self.assertEqual(self.send(request_id=5).direction, 1)
+    self.assertEqual(self.send().direction, 1)
     self.now -= 500 * MS
-    row = self.update(SwipeRequest(1, 5, self.now - MS))
+    row = self.update(gesture(1, self.now - MS))
     self.assertIsNone(row.direction)
     self.assertIn("before_start", row.reasons)
-    fresh = self.send(request_id=6)
+    fresh = self.send()
     self.assertEqual(fresh.direction, 1)
 
   def test_disengagement_reengagement_and_hold(self):
     self.update()
-    first = self.send(request_id=1)
+    first = self.send()
     self.assertEqual(first.direction, 1)
 
     self.cs.cruiseState.enabled = False
     self.now += 100 * MS
-    disengaged = self.update(SwipeRequest(1, 2, self.now - 10 * MS))
+    disengaged = self.update(gesture(1, self.now - 10 * MS))
     self.assertIn("cruise_inactive", disengaged.reasons)
     self.assertIsNone(disengaged.direction)
 
     self.cs.cruiseState.enabled = True
     self.now += 100 * MS
     self.update()
-    old_request = self.update(SwipeRequest(1, 3, self.now - 150 * MS))
+    old_request = self.update(gesture(1, self.now - 50 * MS))
     self.assertIn("before_engagement", old_request.reasons)
     self.assertIsNone(old_request.direction)
 
-    fresh = self.send(request_id=4, age_ms=20)
+    fresh = self.send(age_ms=20)
     self.assertEqual(fresh.direction, 1)
 
     self.cs.cruiseState.standstill = True
-    hold = self.send(request_id=5)
+    hold = self.send()
     self.assertIn("hold", hold.reasons)
     self.assertIsNone(hold.direction)
 
@@ -184,9 +200,9 @@ class TestOutbackHandoff(unittest.TestCase):
       ("gas", lambda: setattr(self.cs, "gasPressed", True)),
       ("cancel", lambda: setattr(self.cc.cruiseControl, "cancel", True)),
     )
-    for i, (reason, setter) in enumerate(cases, start=1):
+    for reason, setter in cases:
       setter()
-      row = self.send(request_id=i, age_ms=10)
+      row = self.send(age_ms=10)
       self.assertIn(reason, row.reasons)
       self.assertIsNone(row.direction)
       if reason == "wheel_button":
@@ -209,9 +225,9 @@ class TestOutbackHandoff(unittest.TestCase):
       ("non_adaptive", lambda: setattr(self.cs.cruiseState, "nonAdaptive", True)),
       ("invalid_target", lambda: setattr(self.cs.cruiseState, "speedCluster", 0.)),
     )
-    for i, (reason, setter) in enumerate(cases, start=1):
+    for reason, setter in cases:
       setter()
-      row = self.send(request_id=i)
+      row = self.send()
       self.assertIn(reason, row.reasons)
       self.assertIsNone(row.direction)
       self.now += 100 * MS
@@ -232,14 +248,15 @@ class TestOutbackHandoff(unittest.TestCase):
     self.update()
     self.cs.buttonEvents = []
     self.now += 100 * MS
-    held = self.send(request_id=1)
+    held = self.send()
     self.assertIn("wheel_button", held.reasons)
     self.assertIsNone(held.direction)
     self.cs.buttonEvents = [car.CarState.ButtonEvent.new_message(type="resumeCruise", pressed=False)]
     self.now += 100 * MS
     self.update()
     self.cs.buttonEvents = []
-    released = self.send(request_id=2, age_ms=0)
+    self.assertIn("before_engagement", self.send(age_ms=0).reasons)
+    released = self.send(age_ms=0)
     self.assertEqual(released.direction, 1)
 
   def test_overlapping_wheel_buttons_keep_driver_priority(self):
@@ -258,7 +275,9 @@ class TestOutbackHandoff(unittest.TestCase):
           consumer.update(now, self.cs.as_reader(), self.cc.as_reader())
           self.cs.buttonEvents = []
           now += 100 * MS
-          request = SwipeRequest(1, request_id, now, True)
+          consumer.update(now, self.cs.as_reader(), self.cc.as_reader())
+          now += 100 * MS
+          request = gesture(1, now)
           decision = consumer.update(now, self.cs.as_reader(), self.cc.as_reader(), request)
           if request_id == 1:
             self.assertIn("wheel_button", decision.reasons)
@@ -273,7 +292,7 @@ class TestOutbackHandoff(unittest.TestCase):
     lkas_release = car.CarState.ButtonEvent.new_message(type="lkas", pressed=False)
 
     self.cs.buttonEvents = [lkas_press]
-    accepted = self.send(request_id=1, age_ms=10)
+    accepted = self.send(age_ms=10)
     self.assertEqual((accepted.direction, accepted.reasons), (1, ()))
     self.assertEqual(self.consumer.wheel_buttons_down, set())
 
@@ -282,7 +301,7 @@ class TestOutbackHandoff(unittest.TestCase):
     self.assertEqual(self.update().reasons, ())
 
     self.cs.buttonEvents = [lkas_release]
-    accepted_release = self.send(request_id=2, age_ms=10)
+    accepted_release = self.send(age_ms=10)
     self.assertEqual((accepted_release.direction, accepted_release.reasons), (1, ()))
     self.assertEqual(self.consumer.wheel_buttons_down, set())
 
@@ -299,7 +318,7 @@ class TestOutbackHandoff(unittest.TestCase):
         cs.buttonEvents = [car.CarState.ButtonEvent.new_message(type=button, pressed=True),
                            car.CarState.ButtonEvent.new_message(type=button, pressed=False)]
         now += 100 * MS
-        row = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 1, now - 10 * MS))
+        row = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, now - 10 * MS))
         self.assertIsNone(row.direction)
         self.assertIn("wheel_button", row.reasons)
         self.assertEqual(consumer.wheel_buttons_down, set())
@@ -311,44 +330,47 @@ class TestOutbackHandoff(unittest.TestCase):
 
         cs.buttonEvents = []
         now += 100 * MS
-        held = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 2, now - 10 * MS))
+        held = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, now - 10 * MS))
         self.assertIsNone(held.direction)
         self.assertIn("wheel_button", held.reasons)
 
         cs.buttonEvents = [car.CarState.ButtonEvent.new_message(type=button, pressed=False)]
         now += 100 * MS
-        released = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 3, now - 10 * MS))
+        released = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, now - 10 * MS))
         self.assertIsNone(released.direction)
         self.assertIn("wheel_button", released.reasons)
         self.assertEqual(consumer.wheel_buttons_down, set())
         cs.buttonEvents = []
 
         now += 100 * MS
-        fresh = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 4, now))
+        consumer.update(now, cs.as_reader(), cc.as_reader())
+        now += 100 * MS
+        fresh = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, now))
         self.assertEqual((fresh.direction, fresh.reasons), (1, ()))
 
   def test_transient_gas_and_factory_cancel_fields(self):
     self.update()
     cases = (
+      ("outbackSwipeInterrupted", ("interrupted",)),
       ("gasPressedAny", ("gas",)),
       ("outbackFactoryCancel", ("cancel", "factory_cancel")),
     )
-    for i, (field, expected_reasons) in enumerate(cases):
+    for field, expected_reasons in cases:
       with self.subTest(field=field):
         self.now += 100 * MS
-        emitted_ns = self.now
         setattr(self.cs, field, True)
-        blocked = self.send(request_id=3 * i + 1, age_ms=10)
+        blocked = self.send(age_ms=10)
+        emitted_ns = self.now
         self.assertIsNone(blocked.direction)
         for reason in expected_reasons:
           self.assertIn(reason, blocked.reasons)
         setattr(self.cs, field, False)
         self.now += 100 * MS
-        delayed = self.update(SwipeRequest(1, 3 * i + 2, emitted_ns))
+        delayed = self.update(gesture(1, emitted_ns))
         self.assertIsNone(delayed.direction)
         self.assertIn("before_engagement", delayed.reasons)
         self.now += 100 * MS
-        fresh = self.update(SwipeRequest(1, 3 * i + 3, self.now))
+        fresh = self.update(gesture(1, self.now))
         self.assertEqual((fresh.direction, fresh.reasons), (1, ()))
 
   def test_delayed_requests_rejected_after_eligibility_interruptions(self):
@@ -368,10 +390,10 @@ class TestOutbackHandoff(unittest.TestCase):
         self.update()
         recover()
         self.now += 100 * MS
-        delayed = self.update(SwipeRequest(1, 2 * i + 1, emitted_ns))
+        delayed = self.update(gesture(1, emitted_ns))
         self.assertEqual(delayed.direction, None)
         self.assertIn("before_engagement", delayed.reasons)
-        fresh = self.send(request_id=2 * i + 2, age_ms=0)
+        fresh = self.send(age_ms=0)
         self.assertEqual((fresh.direction, fresh.reasons), (1, ()))
 
   def test_delayed_requests_rejected_across_dead_and_invalid_car_control(self):
@@ -406,7 +428,7 @@ class TestOutbackHandoff(unittest.TestCase):
             now += 100 * MS
 
             if delivered_phase == "during":
-              during = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 1, emitted_ns),
+              during = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, emitted_ns),
                                        car_control_ready=alive and valid)
               self.assertIsNone(during.direction)
               self.assertIn("control_not_ready", during.reasons)
@@ -415,7 +437,7 @@ class TestOutbackHandoff(unittest.TestCase):
               alive, valid = True, True
               self.assertEqual(update(consumer, now, cs, cc, alive and valid).reasons, ())
               now += 100 * MS
-              delayed = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 1, emitted_ns),
+              delayed = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, emitted_ns),
                                         car_control_ready=alive and valid)
               self.assertIsNone(delayed.direction)
               self.assertIn("before_engagement", delayed.reasons)
@@ -424,7 +446,7 @@ class TestOutbackHandoff(unittest.TestCase):
             now += 100 * MS
             self.assertEqual(update(consumer, now, cs, cc, alive and valid).reasons, ())
             now += 100 * MS
-            fresh = consumer.update(now, cs.as_reader(), cc.as_reader(), SwipeRequest(1, 2, now - MS),
+            fresh = consumer.update(now, cs.as_reader(), cc.as_reader(), gesture(1, now - MS),
                                     car_control_ready=alive and valid)
             self.assertEqual((fresh.direction, fresh.reasons), (1, ()))
 
@@ -438,19 +460,19 @@ class TestOutbackHandoff(unittest.TestCase):
     self.assertEqual(update(initialized=False).reasons, ())
     now += 100 * MS
     emitted_ns = now - MS
-    during = update(SwipeRequest(1, 1, emitted_ns), initialized=False)
+    during = update(gesture(1, emitted_ns), initialized=False)
     self.assertIsNone(during.direction)
     self.assertIn("not_initialized", during.reasons)
 
     now += 100 * MS
     self.assertEqual(update(initialized=True).reasons, ())
-    delayed = update(SwipeRequest(1, 2, emitted_ns))
+    delayed = update(gesture(1, emitted_ns + 1))
     self.assertIsNone(delayed.direction)
     self.assertIn("before_engagement", delayed.reasons)
     self.assertNotIn("not_initialized", delayed.reasons)
 
     now += 100 * MS
-    fresh = update(SwipeRequest(1, 3, now - MS), initialized=True)
+    fresh = update(gesture(1, now - MS), initialized=True)
     self.assertEqual((fresh.direction, fresh.reasons), (1, ()))
 
   def test_readiness_false_breaks_eligibility_on_restart(self):
@@ -465,12 +487,12 @@ class TestOutbackHandoff(unittest.TestCase):
     emitted_ns = now + 50 * MS
     now += 100 * MS
     self.assertEqual(consumer.update(now, self.cs.as_reader(), self.cc.as_reader()).reasons, ())
-    delayed = consumer.update(now, self.cs.as_reader(), self.cc.as_reader(), SwipeRequest(1, 1, emitted_ns))
+    delayed = consumer.update(now, self.cs.as_reader(), self.cc.as_reader(), gesture(1, emitted_ns))
     self.assertIsNone(delayed.direction)
     self.assertIn("before_engagement", delayed.reasons)
 
     now += 100 * MS
-    fresh = consumer.update(now, self.cs.as_reader(), self.cc.as_reader(), SwipeRequest(1, 2, now - MS))
+    fresh = consumer.update(now, self.cs.as_reader(), self.cc.as_reader(), gesture(1, now - MS))
     self.assertEqual((fresh.direction, fresh.reasons), (1, ()))
 
   def test_replay_equivalent_control_readiness_and_initialization(self):
@@ -495,17 +517,17 @@ class TestOutbackHandoff(unittest.TestCase):
       emitted_ns = now
       update(car_control_ready=False)
       now += 100 * MS
-      delayed = update(SwipeRequest(1, 1, emitted_ns))
+      delayed = update(gesture(1, emitted_ns))
       now += 100 * MS
       update()
       now += 100 * MS
-      during = update(SwipeRequest(1, 2, now - MS), car_control_ready=False)
+      during = update(gesture(1, now - MS), car_control_ready=False)
       now += 100 * MS
       update(initialized=False)
       now += 100 * MS
       update()
       now += 100 * MS
-      fresh = update(SwipeRequest(1, 3, now - MS))
+      fresh = update(gesture(1, now - MS))
       return delayed, during, fresh
 
     live = run(False)
@@ -542,9 +564,9 @@ class TestOutbackHandoff(unittest.TestCase):
       update()
       cs.gasPressed = False
       now += 100 * MS
-      delayed = update(SwipeRequest(1, 1, emitted_ns))
+      delayed = update(gesture(1, emitted_ns))
       now += 100 * MS
-      fresh = update(SwipeRequest(1, 2, now))
+      fresh = update(gesture(1, now))
       return delayed, fresh
 
     live = run(False)
@@ -557,29 +579,29 @@ class TestOutbackHandoff(unittest.TestCase):
   def test_reachability_uses_factory_units(self):
     self.update()
     self.cs.cruiseState.speedCluster = 20 * CV.MPH_TO_MS
-    down = self.send(direction=-1, request_id=1)
+    down = self.send(direction=-1)
     self.assertEqual((down.direction, down.reasons), (None, ("unreachable_target",)))
-    up = self.send(request_id=2)
+    up = self.send()
     self.assertEqual(up.direction, 1)
     self.cs.cruiseState.speedCluster = 30 * CV.KPH_TO_MS
     self.cs.cruiseState.speedClusterMetric = True
     metric_down = self.consumer.update(self.now + 100 * MS, self.cs.as_reader(), self.cc.as_reader(),
-                                       SwipeRequest(-1, 3, self.now + 90 * MS))
+                                       gesture(-1, self.now + 90 * MS))
     self.assertEqual((metric_down.direction, metric_down.reasons), (None, ("unreachable_target",)))
     metric_up = self.consumer.update(self.now + 200 * MS, self.cs.as_reader(), self.cc.as_reader(),
-                                     SwipeRequest(1, 4, self.now + 190 * MS))
+                                     gesture(1, self.now + 190 * MS))
     self.assertEqual((metric_up.direction, metric_up.reasons), (1, ()))
 
   def test_rejected_request_does_not_replay(self):
     self.update()
     self.cs.brakePressed = True
-    row = self.send(request_id=1)
+    row = self.send()
     self.assertIn("brake", row.reasons)
     self.cs.brakePressed = False
     self.now += 100 * MS
-    replay = self.update(SwipeRequest(1, 1, self.now - 10 * MS))
+    replay = self.update(gesture(1, self.now - 110 * MS))
     self.assertEqual((replay.direction, replay.reasons), (None, ("duplicate",)))
-    fresh = self.send(request_id=2)
+    fresh = self.send()
     self.assertEqual(fresh.direction, 1)
 
   def test_process_replay_request_timestamps(self):
@@ -591,21 +613,22 @@ class TestOutbackHandoff(unittest.TestCase):
     consumer = SwipeRequestConsumer()
     consumer.update(route_start, self.cs.as_reader(), self.cc.as_reader())
 
-    def replay_request(request_id, emitted_ns, can_ns):
+    def replay_request(emitted_ns, can_ns):
       msg = log.Event.new_message()
       msg.valid = True
       msg.logMonoTime = emitted_ns + MS
       req = msg.init(REQUEST_SERVICE)
       req.direction = 1
-      req.requestId = request_id
+      req.requestId = emitted_ns
       req.emittedNs = emitted_ns
+      req.startedNs = emitted_ns - 70 * MS
       return consumer.update(can_ns, self.cs.as_reader(), self.cc.as_reader(), parse_swipe_request(msg.outbackCruiseRequest, msg.valid))
 
     emitted_ns = route_start + 100 * MS
-    accepted = replay_request(1, emitted_ns, emitted_ns + 20 * MS)
+    accepted = replay_request(emitted_ns, emitted_ns + 20 * MS)
     self.assertEqual(accepted.direction, 1)
     emitted_ns += 100 * MS
-    expired = replay_request(2, emitted_ns, emitted_ns + REQUEST_MAX_AGE_NS + MS)
+    expired = replay_request(emitted_ns, emitted_ns + REQUEST_MAX_AGE_NS + MS)
     self.assertIn("stale", expired.reasons)
     self.assertIsNone(expired.direction)
 
@@ -684,13 +707,14 @@ class TestOutbackHandoff(unittest.TestCase):
         car.state_publish = lambda *args: None
         car.controls_update = lambda *args: None
 
-        def request_msg(request_id, emitted_ns):
+        def request_msg(emitted_ns):
           msg = log.Event.new_message()
           msg.valid = True
           req = msg.init(REQUEST_SERVICE)
           req.direction = 1
-          req.requestId = request_id
+          req.requestId = emitted_ns
           req.emittedNs = emitted_ns
+          req.startedNs = emitted_ns - 70 * MS
           return msg
 
         def tick(msg=None, *, updated=True, alive=True, valid=True, clock=clock, sm=sm, car=car):
@@ -702,8 +726,8 @@ class TestOutbackHandoff(unittest.TestCase):
         with mock.patch.object(card_module, "REPLAY", False), \
              mock.patch.object(card_module, "time", SimpleNamespace(monotonic_ns=lambda clock=clock: clock['now_ns'])):
           tick()  # session starts eligible
-          emitted_ns = clock['now_ns'] + 50 * MS
-          tick(request_msg(1, emitted_ns))
+          emitted_ns = clock['now_ns'] + 80 * MS
+          tick(request_msg(emitted_ns))
           accepted_now = clock['now_ns']
           self.assertEqual(decisions[-1].direction, 1)
           self.assertEqual(controller.requests, [(1, accepted_now)])
@@ -720,14 +744,14 @@ class TestOutbackHandoff(unittest.TestCase):
           self.assertEqual(decisions[-1].reasons, ())
 
           tick()  # recovery establishes a new eligible epoch
-          tick(request_msg(2, outage_time))
+          tick(request_msg(outage_time))
           self.assertIsNone(decisions[-1].direction)
           self.assertIn("before_engagement", decisions[-1].reasons)
           self.assertNotIn("control_not_ready", decisions[-1].reasons)
           self.assertEqual(controller.requests, [(1, accepted_now)])
 
-          fresh_ns = clock['now_ns'] + 50 * MS
-          tick(request_msg(3, fresh_ns))
+          fresh_ns = clock['now_ns'] + 80 * MS
+          tick(request_msg(fresh_ns))
           self.assertEqual((decisions[-1].direction, decisions[-1].reasons), (1, ()))
           self.assertEqual(controller.requests, [(1, accepted_now), (1, clock['now_ns'])])
           self.assertEqual(controller.discards, 1)
@@ -748,8 +772,9 @@ class TestOutbackHandoff(unittest.TestCase):
       msg = log.Event.new_message(valid=True, logMonoTime=emitted_ns + 5 * MS)
       req = msg.init(REQUEST_SERVICE)
       req.direction = 1
-      req.requestId = 9
+      req.requestId = emitted_ns
       req.emittedNs = emitted_ns
+      req.startedNs = emitted_ns - 70 * MS
       with log.Event.from_bytes(msg.to_bytes()) as event:
         return event
 
@@ -791,6 +816,8 @@ class TestOutbackHandoff(unittest.TestCase):
     car.state_publish = lambda *args: None
     car.controls_update = lambda *args: None
 
+    car.CP.carFingerprint = "SUBARU_OUTBACK"
+    car.can_rcv_cum_timeout_counter = 0
     current_can = [can_event(route_start)]
     with mock.patch.object(card_module, "REPLAY", True), \
          mock.patch.object(card_module, "time", SimpleNamespace(monotonic_ns=fail_host_clock)), \
@@ -800,22 +827,94 @@ class TestOutbackHandoff(unittest.TestCase):
       self.assertEqual(consumer.started_ns, route_start)
 
       recorded_msg = recorded_request(emitted_ns)
-      current_can[:] = [can_event(can_ns)]
+      current_can[:] = [can_event(emitted_ns - 10 * MS), can_event(can_ns)]
       sm.set_request(recorded_msg)
       car.step()
 
-    self.assertEqual(car.can_log_mono_time, can_ns)
-    self.assertEqual(recorded[-1], (can_ns, SwipeRequest(1, 9, emitted_ns, True)))
+      self.assertEqual(car.can_log_mono_time, can_ns)
+      self.assertEqual(recorded[-1], (can_ns, gesture(1, emitted_ns)))
+
+      # carControl is current even though CAN has stopped advancing.
+      current_can.clear()
+      sm.set_request(recorded_request(can_ns))
+      car.step()
+      self.assertEqual(cs.canTimeNs, 0)
+      self.assertIsNone(consumer.epoch_started_ns)
+
+      cs.canTimeNs = can_ns + 100 * MS
+      cs.esDistanceTsNanos = cs.cruiseControlTsNanos = cs.esDashStatusTsNanos = cs.outbackDriverInputsTsNanos = cs.canTimeNs
+      current_can[:] = [can_event(cs.canTimeNs)]
+      sm.set_request(recorded_request(can_ns + MS))
+      car.step()
+      self.assertEqual(consumer.epoch_started_ns, cs.canTimeNs)
+
     self.assertEqual(controller.requests, [(1, can_ns)])
     self.assertEqual(controller.discards, 0)
+
+  def test_stalled_consumer_breaks_eligibility(self):
+    self.update()
+    self.now += 300 * MS
+    self.assertIn("before_engagement", self.update(gesture(1, self.now - 25 * MS)).reasons)
+    self.assertEqual(self.send().direction, 1)
+
+  def test_gesture_must_start_after_recovery(self):
+    for blocker in ("brakePressed", "outbackSwipeInterrupted", "control"):
+      with self.subTest(blocker=blocker):
+        self.update()
+        start = self.now + MS
+        self.now += 150 * MS
+        if blocker != "control":
+          setattr(self.cs, blocker, True)
+        self.update(car_control_ready=blocker != "control")
+        if blocker != "control":
+          setattr(self.cs, blocker, False)
+        self.now += 10 * MS
+        self.update()
+        self.now += 340 * MS
+        self.assertIn("before_engagement", self.update(make_swipe_request(1, self.now, start)).reasons)
+        self.assertEqual(self.send().direction, 1)
+
+  def test_legacy_request_without_touch_down_is_ineligible(self):
+    self.update()
+    self.now += 100 * MS
+    msg = log.Event.new_message()
+    req = msg.init(REQUEST_SERVICE)
+    req.direction = 1
+    req.requestId = req.emittedNs = self.now
+    self.assertEqual(self.update(parse_swipe_request(req)).reasons, ("invalid_start",))
+
+  def test_invalid_gesture_start(self):
+    self.update()
+    self.now += 100 * MS
+    for start in (0, self.now + 1, self.now - 59 * MS, self.now - 751 * MS):
+      self.assertEqual(self.update(make_swipe_request(1, self.now, start)).reasons, ("invalid_start",))
+    self.assertEqual(self.update(gesture(1, self.now)).direction, 1)
+
+  def test_partial_feedback_outage_breaks_epoch(self):
+    for field in ("outbackDriverInputsTsNanos", "esDashStatusTsNanos", "esDistanceTsNanos", "cruiseControlTsNanos"):
+      with self.subTest(field=field):
+        self.cs.canTimeNs = 10**9
+        self.cs.esDistanceTsNanos = self.cs.cruiseControlTsNanos = self.cs.esDashStatusTsNanos = self.cs.outbackDriverInputsTsNanos = self.cs.canTimeNs
+        setattr(self.cs, field, self.cs.canTimeNs - 150 * MS)
+        self.update()
+        self.assertEqual(self.send().direction, 1)
+        for bad in (0, self.cs.canTimeNs + 1, self.cs.canTimeNs - 150 * MS - 1):
+          setattr(self.cs, field, bad)
+          self.assertIn("invalid_can", self.send().reasons)
+        delayed = gesture(1, self.now)
+        setattr(self.cs, field, self.cs.canTimeNs)
+        self.now += 100 * MS
+        self.assertIn("before_engagement", self.update(delayed).reasons)
+        self.assertEqual(self.send().direction, 1)
 
   def test_request_schema_and_service(self):
     self.assertIn(REQUEST_SERVICE, SERVICE_LIST)
     msg = log.Event.new_message()
     req = msg.init(REQUEST_SERVICE)
     req.direction = -1
-    req.requestId = 17
+    req.requestId = 1234
     req.emittedNs = 1234
+    req.startedNs = 1000
     parsed = parse_swipe_request(msg.outbackCruiseRequest)
-    self.assertEqual((parsed.direction, parsed.request_id, parsed.emitted_ns), (-1, 17, 1234))
-    self.assertEqual(parsed, SwipeRequest(-1, 17, 1234))
+    self.assertEqual((parsed.direction, parsed.request_id, parsed.emitted_ns), (-1, 1234, 1234))
+    self.assertEqual(parsed, make_swipe_request(-1, 1234, 1000))
