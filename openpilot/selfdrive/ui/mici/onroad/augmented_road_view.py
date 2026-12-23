@@ -1,7 +1,9 @@
 import numpy as np
 import raylib_nb as rl
+import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.subaru.values import SubaruFlags
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
@@ -19,7 +21,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.selfdrive.car.outback_swipe import SwipePreview, preview_label
+from openpilot.sunnypilot.selfdrive.car.outback_swipe import REQUEST_SERVICE, SwipePreview, make_preview_request, preview_label
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
@@ -181,6 +183,7 @@ class AugmentedRoadView(CameraView):
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
     self._swipe = SwipePreview()
+    self._swipe_pm = messaging.PubMaster([REQUEST_SERVICE])
     self._preview_until = 0.
     self._preview_enabled = False
     self._preview_consumed = False
@@ -212,6 +215,9 @@ class AugmentedRoadView(CameraView):
   def _update_state(self):
     super()._update_state()
 
+    if self._swipe.start is not None and (not self._touch_valid() or any(e.slot != 0 for e in gui_app.mouse_events)):
+      self._swipe.cancel()
+
     # update offroad label
     if ui_state.panda_type == log.PandaState.PandaType.unknown:
       self._offroad_label.set_text("openpilot starting")
@@ -228,18 +234,31 @@ class AugmentedRoadView(CameraView):
 
   def _handle_mouse_event(self, mouse_event: MouseEvent):
     self._preview_consumed = False
-    if not self._preview_enabled or any(e.slot != 0 and e.left_down for e in gui_app.mouse_events):
-      self._swipe.start = None
+    if (not self._preview_enabled or not self._touch_valid() or mouse_event.slot != 0 or
+        any(e.slot != 0 for e in gui_app.mouse_events)):
+      self._swipe.cancel()
       return
     step = self._swipe.update(mouse_event)
     if step:
       self._preview_consumed = True
       sm = ui_state.sm
       cs = sm["carState"] if sm.all_checks(["carState"]) and ui_state.received_since_started("carState") else None
-      label = preview_label(step, cs, ui_state.is_metric)
+      cc = sm["carControl"] if sm.updated["carControl"] and sm.all_checks(["carControl"]) and ui_state.received_since_started("carControl") else None
+      label = preview_label(step, cs, ui_state.is_metric, cc)
       self._preview_label.set_text(label)
       self._preview_until = rl.get_time() + 1.2
       cloudlog.info(f"outback_swipe_preview {label}")
+      if cc is None:
+        return
+      request = make_preview_request(step, cs, ui_state.is_metric, int(mouse_event.t * 1e9), cc)
+      if request is None:
+        return
+      msg = messaging.new_message(REQUEST_SERVICE)
+      msg.valid = True
+      msg.outbackCruiseRequest.direction = request.direction
+      msg.outbackCruiseRequest.requestId = request.request_id
+      msg.outbackCruiseRequest.emittedNs = request.emitted_ns
+      self._swipe_pm.send(REQUEST_SERVICE, msg)
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered
@@ -250,7 +269,7 @@ class AugmentedRoadView(CameraView):
     self._preview_enabled = False
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
-      self._swipe.start = None
+      self._swipe.cancel()
       self._preview_until = 0.
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
       self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
@@ -323,9 +342,12 @@ class AugmentedRoadView(CameraView):
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
 
     self._bookmark_icon.render(self.rect)
-    self._preview_enabled = alert_to_render is None and ui_state.CP is not None and ui_state.CP.carFingerprint == "SUBARU_OUTBACK"
+    cp = ui_state.CP
+    self._preview_enabled = (alert_to_render is None and cp is not None and cp.carFingerprint == "SUBARU_OUTBACK" and
+                             not cp.passive and not cp.openpilotLongitudinalControl and bool(cp.flags & SubaruFlags.HAS_CRUISE_BUTTONS) and
+                             not cp.flags & SubaruFlags.HYBRID)
     if not self._preview_enabled:
-      self._swipe.start = None
+      self._swipe.cancel()
       self._preview_until = 0.
     elif rl.get_time() < self._preview_until:
       banner = rl.Rectangle(rect.x + (rect.width - 390) / 2, rect.y + rect.height - 62, 390, 46)

@@ -24,10 +24,19 @@ from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car.outback_swipe import (REQUEST_SERVICE, SwipeRequestConsumer,
+                                                             parse_swipe_request)
 
-REPLAY = "REPLAY" in os.environ
+REPLAY: bool | None = None  # optional test override; runtime checks read os.environ
 
 EventName = log.OnroadEvent.EventName
+
+
+def _is_replay() -> bool:
+  if REPLAY is not None:
+    return REPLAY
+  return "REPLAY" in os.environ
+
 
 # forward
 carlog.addHandler(ForwardingHandler(cloudlog))
@@ -71,10 +80,11 @@ class Car:
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
-    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP', REQUEST_SERVICE])
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
+    self.can_log_mono_time = 0
 
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
@@ -176,6 +186,8 @@ class Car:
     self.params.put("CarParamsSPCache", cp_sp_bytes)
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
 
+    self.outback_swipe = SwipeRequestConsumer() if self.CP.carFingerprint == "SUBARU_OUTBACK" else None
+
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
 
     self.is_metric = self.params.get_bool("IsMetric")
@@ -205,7 +217,7 @@ class Car:
     if not can_rcv_valid:
       self.can_rcv_cum_timeout_counter += 1
 
-    if can_rcv_valid and REPLAY:
+    if can_rcv_valid and _is_replay():
       self.can_log_mono_time = messaging.log_from_bytes(can_strs[0]).logMonoTime
 
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, self.sm['longitudinalPlanSP'])
@@ -275,7 +287,7 @@ class Car:
 
     if self.sm.all_alive(['carControl']):
       # send car controls over can
-      now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+      now_nanos = self.can_log_mono_time if _is_replay() else int(time.monotonic() * 1e9)
       self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
@@ -288,6 +300,29 @@ class Car:
 
     initialized = (not any(e.name == EventName.selfdriveInitializing for e in self.sm['onroadEvents']) and
                    self.sm.seen['onroadEvents'])
+    car_control_ready = (self.sm.updated['carControl'] and self.sm.all_alive(['carControl']) and
+                         self.sm.valid['carControl'])
+    if self.outback_swipe is not None:
+      request = None
+      if self.sm.updated[REQUEST_SERVICE]:
+        request = parse_swipe_request(self.sm[REQUEST_SERVICE], self.sm.valid[REQUEST_SERVICE])
+      now_nanos = self.can_log_mono_time if _is_replay() else time.monotonic_ns()
+      decision = self.outback_swipe.update(now_nanos, CS, self.sm['carControl'], request,
+                                           car_control_ready=car_control_ready, initialized=initialized)
+      if decision.direction is not None:
+        queued = False
+        if not self.CP.passive and initialized and car_control_ready:
+          request_outback_swipe = getattr(self.CI.CC, "request_outback_swipe", None)
+          if request_outback_swipe is not None:
+            queued = request_outback_swipe(decision.direction, now_nanos)
+        cloudlog.info(f"outback_swipe_accept direction={decision.direction} queued={int(queued)}")
+      elif decision.reasons:
+        cloudlog.info(f"outback_swipe_reject reasons={','.join(decision.reasons)}")
+      if not car_control_ready:
+        discard_unapplied = getattr(self.CI.CC, "discard_unapplied_outback_swipe", None)
+        if discard_unapplied is not None:
+          discard_unapplied()
+
     if not self.CP.passive and initialized:
       self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
 

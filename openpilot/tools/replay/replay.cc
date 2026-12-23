@@ -10,6 +10,26 @@
 
 static void interrupt_sleep_handler(int signal) {}
 
+static void applyDefaultServiceExclusions(std::vector<std::string> &block, uint32_t flags) {
+  if (!(flags & REPLAY_FLAG_ALL_SERVICES)) {
+    block.insert(block.end(), {"bookmarkButton", "uiDebug", "userBookmark", "outbackCruiseRequest"});
+  }
+}
+
+std::vector<std::string> replayServiceNames(const std::vector<std::string> &allow,
+                                            std::vector<std::string> block, uint32_t flags) {
+  applyDefaultServiceExclusions(block, flags);
+  std::vector<std::string> names;
+  for (const auto &[name, _] : services) {
+    bool is_blocked = std::find(block.begin(), block.end(), name) != block.end();
+    bool is_allowed = allow.empty() || std::find(allow.begin(), allow.end(), name) != allow.end();
+    if (is_allowed && !is_blocked) {
+      names.push_back(name);
+    }
+  }
+  return names;
+}
+
 // Helper function to notify events with safety checks
 template <typename Callback, typename... Args>
 void notifyEvent(Callback &callback, Args &&...args) {
@@ -29,11 +49,8 @@ Replay::Replay(const std::string &route, std::vector<std::string> allow, std::ve
     });
   }
 
-  if (!(flags_ & REPLAY_FLAG_ALL_SERVICES)) {
-    block.insert(block.end(), {"bookmarkButton", "uiDebug", "userBookmark"});
-  }
   setupServices(allow, block);
-  setupSegmentManager(!allow.empty() || !block.empty());
+  setupSegmentManager(!(flags_ & REPLAY_FLAG_ALL_SERVICES) || !allow.empty() || !block.empty());
 }
 
 void Replay::setupServices(const std::vector<std::string> &allow, const std::vector<std::string> &block) {
@@ -42,14 +59,11 @@ void Replay::setupServices(const std::vector<std::string> &allow, const std::vec
 
   auto &active_services = active_services_;
 
-  for (const auto &[name, _] : services) {
-    bool is_blocked = std::find(block.begin(), block.end(), name) != block.end();
-    bool is_allowed = allow.empty() || std::find(allow.begin(), allow.end(), name) != allow.end();
-    if (is_allowed && !is_blocked) {
-      uint16_t which = event_schema.getFieldByName(name).getProto().getDiscriminantValue();
-      sockets_[which] = name.c_str();
-      active_services.push_back(name.c_str());
-    }
+  for (const auto &name : replayServiceNames(allow, block, flags_)) {
+    const auto it = services.find(name);
+    uint16_t which = event_schema.getFieldByName(name).getProto().getDiscriminantValue();
+    sockets_[which] = it->first.c_str();
+    active_services.push_back(it->first.c_str());
   }
 
   std::string services_str = join(active_services, ", ");

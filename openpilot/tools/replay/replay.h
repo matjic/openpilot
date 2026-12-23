@@ -27,6 +27,9 @@ enum REPLAY_FLAGS {
   REPLAY_FLAG_BENCHMARK = 0x1000,
 };
 
+std::vector<std::string> replayServiceNames(const std::vector<std::string> &allow,
+                                            std::vector<std::string> block, uint32_t flags);
+
 struct BenchmarkStats {
   uint64_t process_start_ts = 0;
   std::vector<std::pair<uint64_t, std::string>> timeline;

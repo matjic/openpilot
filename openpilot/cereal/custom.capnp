@@ -496,7 +496,10 @@ struct GpsLocationSP @0xcb9fd56c7057593a {
   fused @8 :Bool;  # false while passing the raw fix through
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
+struct OutbackCruiseRequest @0xc2243c65e0340384 {
+  direction @0 :Int8;      # +1 for up, -1 for down
+  emittedNs @1 :UInt64;    # Sender monotonic timestamp used for expiry
+  requestId @2 :UInt64;    # Strictly increasing per sender session
 }
 
 struct CustomReserved12 @0x9ccdc8676701b412 {
