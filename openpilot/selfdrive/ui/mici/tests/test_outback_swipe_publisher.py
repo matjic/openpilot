@@ -361,7 +361,7 @@ class TestOutbackSwipePublisher(OpenpilotTestCase):
       dispatch(down._replace(t=16.), release._replace(t=16.1, pos=down.pos))
       home.assert_called_once()
 
-  def test_default_config_only_previews(self):
+  def test_without_swipe_flag_only_previews(self):
     sm = _mock_sm(car_state=_vehicle_state(), car_control=SimpleNamespace(cruiseControl=SimpleNamespace(cancel=False)))
     with (
       patch.object(messaging, "PubMaster") as publisher,

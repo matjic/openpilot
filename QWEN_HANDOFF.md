@@ -4,11 +4,11 @@ Start from `obnew` at swipe preview commit `aef6c4fba`, with opendbc `605f2fad` 
 
 ## Current behavior
 
-**Production configurations are preview-only.** Fingerprint detection never sets `OUTBACK_SWIPE` (bit 5). Mici publication, the card consumer, the Subaru controller and Panda require this separate opt-in in addition to the Gen 2 Outback steering configuration. Only isolated test fixtures opt in. Standalone CANCEL remains available independently.
+**Production configurations enable live swipe actuation.** Fingerprint detection sets `OUTBACK_SWIPE` (bit 5) alongside `GEN2` and `OUTBACK_LKAS` for the Gen 2 Outback with detected cruise buttons. Mici publication, the card consumer, the Subaru controller and Panda still require this flag as an additional arm, and all freshness, gating and cleanup checks remain in force. EyeSight acceptance of the injected sequence has not been verified on a bench or vehicle. Standalone CANCEL remains available independently.
 
-In those fixtures, “Request sent” confirms UI publication only. There is no ECU acknowledgement or confirmation of a target change. The opt-in Panda hook now checks fresh camera-bus dash data for conventional mode, HOLD and an invalid target. Keep actuation disabled pending isolated bench validation of those conditions, driver priority, CANCEL sequencing and deferred cleanup.
+“Request sent” confirms UI publication only. There is no ECU acknowledgement or confirmation of a target change. The Panda hook checks fresh camera-bus dash data for conventional mode, HOLD and an invalid target. EyeSight acceptance, driver priority, CANCEL sequencing, deferred cleanup and these gating conditions still need isolated bench validation.
 
-## Behavior with the test flag
+## Behavior with live actuation
 
 - [Mici](openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py) keeps previews available without carControl. All changed slots from one touch poll enter the queue together. Secondary touches cancel recognition. Canceled multitouch gestures and debounced vertical drags cannot open Home. A blocker at touch-down or during movement prevents publication for that gesture while preserving click suppression. Predictions use factory cluster units and convert to display units.
 - [The request](openpilot/cereal/custom.capnp) carries monotonic touch-down in `startedNs` and release in both `emittedNs` and `requestId`. [The consumer](openpilot/sunnypilot/selfdrive/car/outback_swipe.py) accepts gestures lasting 60–750 ms whose entire duration falls inside uninterrupted eligibility. Old requests without a start time fail closed. Future, malformed and mismatched IDs cannot advance the duplicate filter.

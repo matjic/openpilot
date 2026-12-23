@@ -1,5 +1,7 @@
 # Outback cruise swipe re-review
 
+> Updated 2026-12-22: production fingerprint detection now sets `OUTBACK_SWIPE`, so swipes can actuate. The review conclusions below describe the pre-activation host validation and its remaining bench/vehicle gaps.
+
 ## Latest independent review
 
 **No open findings in the final targeted recheck. Production remains preview-only.** Four reviewers rechecked the current working trees after the changes below. These are host results. No firmware or vehicle behavior was validated.
@@ -123,4 +125,4 @@ The generators now use distinct paths. Running `tmp/pdfs/field.sh` and `tmp/pdfs
 - **441 host tests ran, 422 passed, 19 skipped.** Coverage included card replay, Mici publication, gesture recognition, handoff, Subaru controller and safety, ICBM replay, simulation and shadow behavior. The additional probes above exposed cases outside those passing tests.
 - The existing native `openpilot/tools/replay/tests/test_route` executable exited 0. Both repositories passed `git diff HEAD --check`.
 - The independent swipe flag, future-ID rejection, empty-drain invalidation, stationary-finger tracking and batched brake/ACC checks passed their focused regressions. No normal fingerprint enabled swipe actuation in the reviewed configuration.
-- All CAN and safety probes ran locally. No firmware flash, physical bus transmission, bench validation or vehicle test occurred. Before enabling, verify driver priority, CANCEL sequencing, cleanup, HOLD behavior and exactly one intended target change using independent factory feedback on an isolated bench.
+- All CAN and safety probes ran locally. No firmware flash, physical bus transmission, bench validation or vehicle test occurred. Now that production detection enables the flag, verify driver priority, CANCEL sequencing, cleanup, HOLD behavior and exactly one intended target change using independent factory feedback on an isolated bench.
